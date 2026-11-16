@@ -355,6 +355,7 @@ export class WebAuthnService {
             where: { qcuIdNumber },
             include: {
                 passkeys: true,
+                sellerProfile: true,
             },
         });
 
@@ -479,6 +480,9 @@ export class WebAuthnService {
                 email: user.email,
                 role: user.role,
                 verificationStatus: user.verificationStatus,
+                sellerType: user.sellerProfile?.sellerType ?? null,
+                sellerProfile: user.sellerProfile ?? null,
+                hasSellerProfile: Boolean(user.sellerProfile),
             },
         };
     }

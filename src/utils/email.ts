@@ -1,5 +1,6 @@
 import fs from "fs";
 import path from "path";
+import { fileURLToPath } from "url";
 import nodemailer from "nodemailer";
 import { env } from "../config/env";
 import { AppError } from "./AppError";
@@ -35,6 +36,7 @@ const OTP_EMAIL_COPY: Record<
     },
 };
 
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const CLIENT_EMAIL_DIR = path.resolve(__dirname, "../../../bizzyqcu-client/src/email");
 const EMAIL_HTML_PATH = path.join(CLIENT_EMAIL_DIR, "otp-email.html");
 const EMAIL_CSS_PATH = path.join(CLIENT_EMAIL_DIR, "email.css");
@@ -60,7 +62,7 @@ const renderOtpEmailHtml = (otp: string, purpose: OtpEmailPurpose, logoSrc: stri
 
     const replacements: Record<string, string> = {
         "{{SUBJECT}}": copy.subject,
-        "{{STYLES}}": styles,
+        "<!-- {{STYLES}} -->": styles ? `<style>${styles}</style>` : "",
         "{{LOGO_SRC}}": logoSrc,
         "{{BADGE}}": copy.badge,
         "{{HEADING}}": copy.heading,

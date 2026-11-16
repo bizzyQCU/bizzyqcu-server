@@ -182,7 +182,6 @@ export class AuthService {
                 : undefined;
 
             return await prisma.$transaction(async (tx) => {
-                // Keep UserRole.BUYER until an admin approves the seller endorsement (PROMOTE_SELLER_ROLE_ON_APPROVAL).
                 const user = await tx.user.create({
                     data: {
                         qcuIdNumber: cleanQcuId,
@@ -192,7 +191,7 @@ export class AuthService {
                         qcuIdPhotoUrl: data.qcuIdPhotoUrl,
                         liveSelfieUrl: data.liveSelfieUrl,
                         passwordHash,
-                        role: UserRole.BUYER,
+                        role: isSellerRegistration ? UserRole.SELLER : UserRole.BUYER,
                         verificationStatus: VerificationStatus.PENDING,
                     },
                     select: {
@@ -459,6 +458,8 @@ export class AuthService {
         email: string;
         role: UserRole;
         verificationStatus: VerificationStatus;
+        sellerProfile?: any | null;
+        sellerType?: string | null;
     }) {
         const accessToken = generateAccessToken(user.id);
 
@@ -474,6 +475,9 @@ export class AuthService {
                 email: user.email,
                 role: user.role,
                 verificationStatus: user.verificationStatus,
+                sellerType: user.sellerProfile?.sellerType ?? (user as any).sellerType ?? null,
+                sellerProfile: user.sellerProfile ?? null,
+                hasSellerProfile: Boolean(user.sellerProfile),
             },
         };
     }
@@ -495,6 +499,7 @@ export class AuthService {
                 verificationStatus: true,
                 passwordHash: true,
                 otpCode: true,
+                sellerProfile: true,
             },
         });
 
@@ -603,6 +608,7 @@ export class AuthService {
                 verificationStatus: true,
                 otpCode: true,
                 otpExpiresAt: true,
+                sellerProfile: true,
             },
         });
 
