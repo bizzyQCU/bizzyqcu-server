@@ -1,6 +1,9 @@
 import { Request, Response, NextFunction } from "express";
 import multer from "multer";
+import { Prisma } from "../config/db";
 import { AppError } from "../utils/AppError";
+
+type BodyParserError = Error & { type?: string; status?: number; statusCode?: number };
 
 export const errorHandler = (
   err: Error,
@@ -28,6 +31,50 @@ export const errorHandler = (
     return res.status(400).json({
       success: false,
       message,
+    });
+  }
+
+  // express.json() / body-parser errors (oversized or malformed request bodies)
+  const bodyErr = err as BodyParserError;
+  if (bodyErr.type === "entity.too.large") {
+    return res.status(413).json({
+      success: false,
+      message: "Request is too large. Please use fewer or smaller images (max 5MB each).",
+    });
+  }
+  if (bodyErr.type === "entity.parse.failed") {
+    return res.status(400).json({
+      success: false,
+      message: "Malformed JSON request body.",
+    });
+  }
+
+  // Known Prisma request errors should not surface as generic 500s
+  if (err instanceof Prisma.PrismaClientKnownRequestError) {
+    if (err.code === "P2002") {
+      return res.status(409).json({
+        success: false,
+        message: "A record with the same unique value already exists.",
+      });
+    }
+    if (err.code === "P2003") {
+      return res.status(400).json({
+        success: false,
+        message: "A referenced record (e.g. category or store) does not exist.",
+      });
+    }
+    if (err.code === "P2025") {
+      return res.status(404).json({
+        success: false,
+        message: "The requested record was not found.",
+      });
+    }
+  }
+
+  if (err instanceof Prisma.PrismaClientValidationError) {
+    return res.status(400).json({
+      success: false,
+      message: "Invalid data submitted.",
     });
   }
 

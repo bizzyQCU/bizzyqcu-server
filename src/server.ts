@@ -31,7 +31,10 @@ app.use(
   paymongoWebhookRoutes
 );
 
-app.use(express.json());
+// Product payloads may carry several image URLs (or base64 data URIs when Cloudinary
+// is not configured in local development), which easily exceed the 100kb default.
+app.use(express.json({ limit: "25mb" }));
+app.use(express.urlencoded({ extended: true, limit: "25mb" }));
 
 app.get("/health", (_req, res) => {
   res.status(200).json({
