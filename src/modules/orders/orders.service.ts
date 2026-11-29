@@ -91,6 +91,8 @@ export class OrdersService {
             amount: true,
             method: true,
             status: true,
+            paymongoCheckoutId: true,
+            paymongoPaymentIntentId: true,
             paidAt: true,
             createdAt: true,
             updatedAt: true,
@@ -133,6 +135,8 @@ export class OrdersService {
             amount: true,
             method: true,
             status: true,
+            paymongoCheckoutId: true,
+            paymongoPaymentIntentId: true,
             paidAt: true,
             createdAt: true,
             updatedAt: true,
@@ -180,6 +184,8 @@ export class OrdersService {
             amount: true,
             method: true,
             status: true,
+            paymongoCheckoutId: true,
+            paymongoPaymentIntentId: true,
             paidAt: true,
             createdAt: true,
             updatedAt: true,
@@ -575,6 +581,12 @@ export class OrdersService {
       }
     }
 
+    if (data.paymentMethod === "CASH") {
+      for (const order of createdOrders) {
+        void PayMongoService.dispatchOrderReceiptEmail(order.id, "order_placed");
+      }
+    }
+
     return { orders: createdOrders };
   }
 
@@ -712,7 +724,7 @@ export class OrdersService {
       );
     }
 
-    return prisma.$transaction(async (tx) => {
+    const updatedOrder = await prisma.$transaction(async (tx) => {
       const changed = await tx.order.updateMany({
         where: { id: orderId, orderStatus: order.orderStatus },
         data: { orderStatus: status },
@@ -740,5 +752,15 @@ export class OrdersService {
         include: { items: true, payment: true, store: true },
       });
     });
+
+    if (
+      status === "COMPLETED" &&
+      updatedOrder.payment?.method === "CASH" &&
+      updatedOrder.payment?.status === "PAID"
+    ) {
+      void PayMongoService.dispatchOrderReceiptEmail(updatedOrder.id, "payment_receipt");
+    }
+
+    return updatedOrder;
   }
 }

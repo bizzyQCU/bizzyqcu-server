@@ -1,8 +1,9 @@
-import { randomUUID } from "node:crypto";
+import axios from "axios";
 import { env } from "../../config/env";
-import { paymongoClient } from "../../config/paymongo";
-import { prisma } from "../../config/db";
+import { isPayMongoConfigured, paymongoClient } from "../../config/paymongo";
+import { prisma, UserRole } from "../../config/db";
 import { AppError } from "../../utils/AppError";
+import { sendOrderReceiptEmail } from "../../utils/email";
 
 type CheckoutLineItem = {
   name: string;
@@ -10,17 +11,102 @@ type CheckoutLineItem = {
   quantity: number;
 };
 
-type CheckoutSessionResponse = {
-  data: {
-    id: string;
-    attributes: {
-      checkout_url: string;
-      status: string;
-    };
+type PayMongoCheckoutPayment = {
+  id?: string;
+  attributes?: {
+    status?: string;
+    amount?: number;
+    fee?: number;
+    net_amount?: number;
+    paid_at?: number;
+    source?: { type?: string };
   };
 };
 
+type CheckoutSessionAttributes = {
+  checkout_url?: string;
+  status?: string;
+  reference_number?: string;
+  payment_intent?: {
+    id?: string;
+    attributes?: { status?: string };
+  };
+  payments?: PayMongoCheckoutPayment[];
+};
+
+type CheckoutSessionResponse = {
+  data: {
+    id: string;
+    attributes: CheckoutSessionAttributes;
+  };
+};
+
+function selectPaymentMethodTypes(totalCentavos: number): string[] {
+  // PayMongo enforces per-method minimums (Card >= ₱100, QRPh/Maya >= ₱20, GCash >= ₱1).
+  if (totalCentavos >= 10000) return ["gcash", "qrph", "paymaya", "card"];
+  if (totalCentavos >= 2000) return ["gcash", "qrph", "paymaya"];
+  return ["gcash"];
+}
+
+function extractPayMongoErrorMessage(error: unknown): string | null {
+  if (!axios.isAxiosError(error)) return null;
+  const errors = (error.response?.data as { errors?: Array<{ detail?: string; code?: string }> })?.errors;
+  if (Array.isArray(errors) && errors.length > 0) {
+    return errors.map((e) => e.detail || e.code).filter(Boolean).join("; ");
+  }
+  return error.message || null;
+}
+
 export class PayMongoService {
+  static async dispatchOrderReceiptEmail(
+    orderId: string,
+    receiptType: "order_placed" | "payment_receipt"
+  ): Promise<void> {
+    try {
+      const fullOrder = await prisma.order.findUnique({
+        where: { id: orderId },
+        include: {
+          buyer: { select: { fullName: true, email: true, qcuIdNumber: true } },
+          store: { select: { name: true, pickupLocation: true } },
+          items: true,
+          payment: true,
+        },
+      });
+
+      if (!fullOrder || !fullOrder.buyer?.email) return;
+
+      await sendOrderReceiptEmail({
+        recipientEmail: fullOrder.buyer.email,
+        buyerName: fullOrder.buyer.fullName,
+        buyerQcuId: fullOrder.buyer.qcuIdNumber,
+        orderNumber: fullOrder.orderNumber,
+        storeName: fullOrder.store.name,
+        pickupLocation: fullOrder.store.pickupLocation,
+        deliveryMethod: fullOrder.deliveryMethod,
+        campusBuilding: fullOrder.campusBuilding,
+        campusRoomNumber: fullOrder.campusRoomNumber,
+        pickupInstructions: fullOrder.pickupInstructions,
+        paymentMethod: fullOrder.paymentMethod,
+        paymentStatus: fullOrder.payment?.status ?? "PENDING",
+        paymentReference: fullOrder.payment?.id ?? null,
+        paymongoCheckoutId: fullOrder.payment?.paymongoCheckoutId ?? null,
+        paymongoPaymentIntentId: fullOrder.payment?.paymongoPaymentIntentId ?? null,
+        totalAmount: Number(fullOrder.totalAmount),
+        paidAt: fullOrder.payment?.paidAt ?? null,
+        createdAt: fullOrder.createdAt,
+        items: fullOrder.items.map((item) => ({
+          productNameSnapshot: item.productNameSnapshot,
+          quantity: item.quantity,
+          unitPriceSnapshot: Number(item.unitPriceSnapshot),
+          subtotal: Number(item.subtotal),
+        })),
+        receiptType,
+      });
+    } catch (err) {
+      console.error(`[Receipt Email] Non-fatal error sending receipt for order ${orderId}:`, err);
+    }
+  }
+
   static async createCheckoutSession(data: {
     orderId: string;
     orderNumber: string;
@@ -29,55 +115,298 @@ export class PayMongoService {
     cancelUrl: string;
     sellerSubAccountId?: string | null;
   }) {
-    if (!env.PAYMONGO_SECRET_KEY) {
+    if (!isPayMongoConfigured()) {
       throw new AppError(
-        "PayMongo secret key is not configured.",
+        "PayMongo secret key is not configured on the server.",
         503
       );
     }
 
+    const totalCentavos = data.items.reduce(
+      (sum, item) => sum + item.amount * item.quantity,
+      0
+    );
+    const preferredMethods = selectPaymentMethodTypes(totalCentavos);
+
+    const buildPayload = (paymentMethodTypes: string[]) => ({
+      data: {
+        attributes: {
+          description: `BizzyQCU Campus Order #${data.orderNumber}`,
+          show_description: true,
+          show_line_items: true,
+          send_email_receipt: true,
+          line_items: data.items.map((item) => ({
+            name: item.name,
+            amount: item.amount,
+            currency: "PHP",
+            quantity: item.quantity,
+          })),
+          payment_method_types: paymentMethodTypes,
+          success_url: data.successUrl,
+          cancel_url: data.cancelUrl,
+          reference_number: data.orderNumber,
+          metadata: {
+            order_id: data.orderId,
+            order_number: data.orderNumber,
+            seller_sub_account_id: data.sellerSubAccountId || "",
+          },
+        },
+      },
+    });
+
     try {
-      const response =
-        await paymongoClient.post<CheckoutSessionResponse>(
-          "/v2/checkout_sessions",
-          {
-            data: {
-              attributes: {
-                line_items: data.items.map((item) => ({
-                  name: item.name,
-                  amount: item.amount,
-                  currency: "PHP",
-                  quantity: item.quantity,
-                })),
-                payment_method_types: ["gcash"],
-                success_url: data.successUrl,
-                cancel_url: data.cancelUrl,
-                reference_number: data.orderNumber,
-                metadata: {
-                  order_id: data.orderId,
-                  order_number: data.orderNumber,
-                  seller_sub_account_id: data.sellerSubAccountId || "",
-                },
-              },
-            },
-          }
-        );
+      const response = await paymongoClient.post<CheckoutSessionResponse>(
+        "/v2/checkout_sessions",
+        buildPayload(preferredMethods)
+      );
 
       return {
         checkoutSessionId: response.data.data.id,
-        checkoutUrl: response.data.data.attributes.checkout_url,
+        checkoutUrl: response.data.data.attributes.checkout_url ?? "",
       };
-    } catch {
+    } catch (error) {
+      const detail = extractPayMongoErrorMessage(error);
+      // If an unactivated payment method caused a 400 error, fall back to ["gcash"].
+      if (
+        axios.isAxiosError(error) &&
+        error.response?.status === 400 &&
+        preferredMethods.length > 1
+      ) {
+        try {
+          const fallbackResponse = await paymongoClient.post<CheckoutSessionResponse>(
+            "/v2/checkout_sessions",
+            buildPayload(["gcash"])
+          );
+          return {
+            checkoutSessionId: fallbackResponse.data.data.id,
+            checkoutUrl: fallbackResponse.data.data.attributes.checkout_url ?? "",
+          };
+        } catch (fallbackError) {
+          const fallbackDetail = extractPayMongoErrorMessage(fallbackError);
+          console.error("[PayMongo Checkout Error]", fallbackDetail || fallbackError);
+          throw new AppError(
+            fallbackDetail
+              ? `PayMongo gateway error: ${fallbackDetail}`
+              : "Unable to create PayMongo checkout session.",
+            502
+          );
+        }
+      }
+
+      console.error("[PayMongo Checkout Error]", detail || error);
       throw new AppError(
-        "Unable to create PayMongo checkout session.",
+        detail
+          ? `PayMongo gateway error: ${detail}`
+          : "Unable to create PayMongo checkout session.",
         502
       );
     }
   }
 
+  static async getCheckoutSession(checkoutSessionId: string) {
+    if (!isPayMongoConfigured()) {
+      throw new AppError("PayMongo secret key is not configured.", 503);
+    }
+    const response = await paymongoClient.get<CheckoutSessionResponse>(
+      `/v2/checkout_sessions/${encodeURIComponent(checkoutSessionId)}`
+    );
+    return response.data.data;
+  }
+
+  /**
+   * Idempotently confirms a paid PayMongo checkout session and dispatches the Official E-Receipt email.
+   * Safe to invoke from both webhook deliveries and active buyer return verification.
+   */
+  static async confirmPaidCheckoutSession(params: {
+    sessionId: string;
+    referenceNumber?: string | null;
+    paymentIntentId?: string | null;
+    rawPayload: unknown;
+  }): Promise<{ processed: boolean; duplicate: boolean; orderId?: string }> {
+    const existing = await prisma.order.findFirst({
+      where: {
+        ...(params.referenceNumber ? { orderNumber: params.referenceNumber } : {}),
+        payment: {
+          is: {
+            paymongoCheckoutId: params.sessionId,
+            method: "GCASH_PAYMONGO",
+          },
+        },
+      },
+      select: {
+        id: true,
+        orderStatus: true,
+        payment: { select: { status: true } },
+      },
+    });
+
+    if (!existing) {
+      return { processed: false, duplicate: false };
+    }
+
+    if (existing.payment?.status === "PAID") {
+      return { processed: false, duplicate: true, orderId: existing.id };
+    }
+
+    const processed = await prisma.$transaction(async (tx) => {
+      const orderChanged = await tx.order.updateMany({
+        where: { id: existing.id, orderStatus: "PENDING_PAYMENT" },
+        data: { orderStatus: "PENDING_CONFIRMATION" },
+      });
+      if (orderChanged.count !== 1) return false;
+
+      const paymentChanged = await tx.paymentTransaction.updateMany({
+        where: {
+          orderId: existing.id,
+          status: "PENDING",
+          paymongoCheckoutId: params.sessionId,
+        },
+        data: {
+          status: "PAID",
+          paidAt: new Date(),
+          paymongoPaymentIntentId: params.paymentIntentId ?? null,
+          webhookPayload: params.rawPayload as object,
+        },
+      });
+
+      if (paymentChanged.count !== 1) {
+        throw new Error("Payment was not pending during confirmation.");
+      }
+
+      return true;
+    });
+
+    if (processed) {
+      void this.dispatchOrderReceiptEmail(existing.id, "payment_receipt");
+    }
+
+    return { processed, duplicate: !processed, orderId: existing.id };
+  }
+
+  /**
+   * Actively queries PayMongo's Checkout Session API for an order and updates DB status
+   * when paid. Ensures seamless local and production confirmation even if webhooks lag.
+   */
+  static async verifyOrderPayment(
+    orderIdentifier: string,
+    actor: { id: string; role: UserRole }
+  ) {
+    const order = await prisma.order.findFirst({
+      where: {
+        OR: [{ id: orderIdentifier }, { orderNumber: orderIdentifier }],
+      },
+      include: {
+        store: {
+          select: {
+            id: true,
+            name: true,
+            pickupLocation: true,
+            sellerProfile: { select: { userId: true } },
+          },
+        },
+        items: true,
+        payment: true,
+      },
+    });
+
+    if (!order) {
+      throw new AppError("Order not found.", 404);
+    }
+
+    const isAllowed =
+      actor.role === "ADMIN" ||
+      order.buyerId === actor.id ||
+      order.store.sellerProfile?.userId === actor.id;
+    if (!isAllowed) {
+      throw new AppError("You do not have permission to verify this order.", 403);
+    }
+
+    if (order.payment?.status === "PAID") {
+      return {
+        verified: true,
+        status: "PAID" as const,
+        alreadyConfirmed: true,
+        order,
+      };
+    }
+
+    if (
+      order.payment?.method !== "GCASH_PAYMONGO" ||
+      !order.payment?.paymongoCheckoutId
+    ) {
+      return {
+        verified: false,
+        status: order.payment?.status ?? "PENDING",
+        alreadyConfirmed: false,
+        order,
+      };
+    }
+
+    if (!isPayMongoConfigured()) {
+      return {
+        verified: false,
+        status: order.payment.status,
+        alreadyConfirmed: false,
+        order,
+      };
+    }
+
+    const session = await this.getCheckoutSession(order.payment.paymongoCheckoutId);
+    const payments = session.attributes?.payments ?? [];
+    const paidEntry = payments.find((p) => p.attributes?.status === "paid");
+    const intentStatus = session.attributes?.payment_intent?.attributes?.status;
+    const isPaid = Boolean(paidEntry) || intentStatus === "succeeded";
+
+    if (isPaid) {
+      await this.confirmPaidCheckoutSession({
+        sessionId: session.id,
+        referenceNumber: session.attributes?.reference_number ?? order.orderNumber,
+        paymentIntentId: session.attributes?.payment_intent?.id ?? null,
+        rawPayload: {
+          source: "active_session_verification",
+          verifiedAt: new Date().toISOString(),
+          session,
+        },
+      });
+
+      const updatedOrder = await prisma.order.findUniqueOrThrow({
+        where: { id: order.id },
+        include: {
+          store: { select: { id: true, name: true, pickupLocation: true } },
+          items: true,
+          payment: true,
+        },
+      });
+
+      return {
+        verified: true,
+        status: "PAID" as const,
+        alreadyConfirmed: false,
+        order: updatedOrder,
+      };
+    }
+
+    if (session.attributes?.status === "expired") {
+      return {
+        verified: false,
+        status: "EXPIRED" as const,
+        alreadyConfirmed: false,
+        order,
+      };
+    }
+
+    return {
+      verified: false,
+      status: "PENDING" as const,
+      alreadyConfirmed: false,
+      checkoutUrl: session.attributes?.checkout_url ?? null,
+      order,
+    };
+  }
+
   /** Expire a session before cancelling an unpaid order so it can no longer accept payment. */
   static async expireCheckoutSession(checkoutSessionId: string) {
-    if (!env.PAYMONGO_SECRET_KEY) {
+    if (!isPayMongoConfigured()) {
       throw new AppError("PayMongo secret key is not configured.", 503);
     }
     try {
@@ -97,7 +426,7 @@ export class PayMongoService {
   }
 
   /**
-   * Onboard or link a seller's GCash payout account for PayMongo split payments.
+   * Onboard or link a seller's GCash payout account for PayMongo checkout acceptance.
    */
   static async onboardSeller(
     userId: string,
@@ -123,12 +452,11 @@ export class PayMongoService {
       );
     }
 
-    // Check if seller already has a verified PayMongo sub-account
     let subAccountId = seller.paymongoSubAccountId;
     let isPaymongoVerified = seller.isPaymongoVerified;
 
-    // Attempt to register with PayMongo Accounts API if configured and not yet provisioned
-    if (!subAccountId && env.PAYMONGO_SECRET_KEY) {
+    // Attempt to register with PayMongo Platforms Accounts API if configured and not yet provisioned
+    if (!subAccountId && isPayMongoConfigured()) {
       try {
         const response = await paymongoClient.post<{
           data: { id: string; attributes?: { status?: string } };
@@ -153,15 +481,19 @@ export class PayMongoService {
           isPaymongoVerified = response.data.data.attributes?.status === "active";
         }
       } catch {
-        // If PayMongo Platforms Accounts API is unavailable on this key tier,
-        // the subaccount remains unverified pending admin verification.
+        // Standard merchant API keys do not provision /v2/accounts sub-accounts;
+        // store a clean payout reference for admin approval and PayMongo metadata routing.
       }
+    }
+
+    if (!subAccountId) {
+      subAccountId = `pm_gcash_${data.gcashNumber}`;
     }
 
     const updated = await prisma.sellerProfile.update({
       where: { id: seller.id },
       data: {
-        ...(subAccountId ? { paymongoSubAccountId: subAccountId } : {}),
+        paymongoSubAccountId: subAccountId,
         isPaymongoVerified,
       },
       select: {
@@ -185,7 +517,7 @@ export class PayMongoService {
       },
       message: updated.isPaymongoVerified
         ? "PayMongo account verified and ready for online payments."
-        : "PayMongo onboarding details submitted. Pending verification by administrator before online payments can be received.",
+        : "PayMongo payout details submitted. Pending admin approval before online GCash payments go live.",
     };
   }
 
@@ -214,6 +546,7 @@ export class PayMongoService {
       isPaymongoVerified: seller.isPaymongoVerified,
       canAcceptGcash: seller.isPaymongoVerified,
       sellerVerificationStatus: seller.verificationStatus,
+      gatewayConfigured: isPayMongoConfigured(),
     };
   }
 }
