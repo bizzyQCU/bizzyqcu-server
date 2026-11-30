@@ -1,5 +1,6 @@
 import { prisma } from "../../config/db";
 import { AppError } from "../../utils/AppError";
+import { withPerishableProduct } from "../../utils/perishable";
 
 export class CartService {
   /**
@@ -20,6 +21,13 @@ export class CartService {
                 stockQuantity: true,
                 isAvailable: true,
                 approvalStatus: true,
+                category: {
+                  select: {
+                    id: true,
+                    name: true,
+                    slug: true,
+                  },
+                },
                 store: {
                   select: {
                     id: true,
@@ -57,6 +65,13 @@ export class CartService {
                   stockQuantity: true,
                   isAvailable: true,
                   approvalStatus: true,
+                  category: {
+                    select: {
+                      id: true,
+                      name: true,
+                      slug: true,
+                    },
+                  },
                   store: {
                     select: {
                       id: true,
@@ -79,7 +94,13 @@ export class CartService {
       });
     }
 
-    return cart;
+    return {
+      ...cart,
+      items: cart.items.map((item) => ({
+        ...item,
+        product: withPerishableProduct(item.product),
+      })),
+    };
   }
 
   /**

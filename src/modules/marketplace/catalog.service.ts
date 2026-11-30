@@ -1,4 +1,5 @@
 import { prisma, Prisma, SellerType } from "../../config/db";
+import { withPerishableProduct } from "../../utils/perishable";
 
 export type ProductSort = "newest" | "price_asc" | "price_desc" | "name_asc";
 
@@ -80,7 +81,7 @@ export class CatalogService {
     ]);
 
     return {
-      items,
+      items: items.map(withPerishableProduct),
       pagination: {
         page: q.page,
         limit: q.limit,

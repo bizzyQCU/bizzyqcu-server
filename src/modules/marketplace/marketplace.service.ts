@@ -1,5 +1,6 @@
 import { prisma, Prisma, VerificationStatus } from "../../config/db";
 import { AppError } from "../../utils/AppError";
+import { withPerishableProduct } from "../../utils/perishable";
 
 type CreateProductData = {
   storeId: string;
@@ -80,7 +81,7 @@ export class MarketplaceService {
       );
     }
 
-    return prisma.product.create({
+    const created = await prisma.product.create({
       data: {
         ...data,
         approvalStatus: "PENDING",
@@ -91,6 +92,8 @@ export class MarketplaceService {
         },
       },
     });
+
+    return withPerishableProduct(created);
   }
 
   // Public: Retrieve an approved product detail for buyers and visitors
@@ -124,7 +127,7 @@ export class MarketplaceService {
       throw new AppError("Product not found or currently unavailable.", 404);
     }
 
-    return product;
+    return withPerishableProduct(product);
   }
 
   // Seller: Retrieve all products belonging to the seller's store (with pagination and status filters)
@@ -188,7 +191,7 @@ export class MarketplaceService {
     ]);
 
     return {
-      items,
+      items: items.map(withPerishableProduct),
       pagination: {
         page,
         limit,
@@ -219,7 +222,7 @@ export class MarketplaceService {
       throw new AppError("Product not found in your store.", 404);
     }
 
-    return product;
+    return withPerishableProduct(product);
   }
 
   // Seller: Update a product belonging to the authenticated seller
@@ -251,7 +254,7 @@ export class MarketplaceService {
       throw new AppError("Product not found in your store.", 404);
     }
 
-    return prisma.product.update({
+    const updated = await prisma.product.update({
       where: { id: product.id },
       data: {
         ...data,
@@ -264,6 +267,8 @@ export class MarketplaceService {
         },
       },
     });
+
+    return withPerishableProduct(updated);
   }
 
   // Seller: Delete a product belonging to the authenticated seller
