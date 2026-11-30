@@ -65,28 +65,49 @@ async function main() {
   const seededUsers = [];
 
   for (const account of accounts) {
-    const user = await prisma.user.upsert({
-      where: { qcuIdNumber: account.qcuIdNumber },
-      update: {
-        email: account.email,
-        fullName: account.fullName,
-        memberType: account.memberType,
-        role: account.role,
-        verificationStatus: account.verificationStatus,
-        passwordHash,
+    const existing = await prisma.user.findFirst({
+      where: {
+        OR: [
+          { qcuIdNumber: account.qcuIdNumber },
+          { email: account.email },
+        ],
       },
-      create: {
-        ...account,
-        passwordHash,
-      },
-      select: {
-        id: true,
-        qcuIdNumber: true,
-        email: true,
-        role: true,
-        verificationStatus: true,
-      },
+      select: { id: true },
     });
+
+    const user = existing
+      ? await prisma.user.update({
+          where: { id: existing.id },
+          data: {
+            qcuIdNumber: account.qcuIdNumber,
+            email: account.email,
+            fullName: account.fullName,
+            memberType: account.memberType,
+            role: account.role,
+            verificationStatus: account.verificationStatus,
+            passwordHash,
+          },
+          select: {
+            id: true,
+            qcuIdNumber: true,
+            email: true,
+            role: true,
+            verificationStatus: true,
+          },
+        })
+      : await prisma.user.create({
+          data: {
+            ...account,
+            passwordHash,
+          },
+          select: {
+            id: true,
+            qcuIdNumber: true,
+            email: true,
+            role: true,
+            verificationStatus: true,
+          },
+        });
     seededUsers.push(user);
 
     if (account.role === "SELLER") {
