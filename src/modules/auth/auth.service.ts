@@ -781,11 +781,6 @@ export class AuthService {
         }
 
         const emailChanged = normalizedEmail !== user.email.toLowerCase();
-        const isSellerAccount =
-            user.role !== UserRole.ADMIN &&
-            (user.role === UserRole.SELLER || Boolean(user.sellerProfile));
-        const shouldReverifySeller =
-            emailChanged && isSellerAccount && Boolean(user.sellerProfile);
 
         const updated = await prisma.$transaction(async (tx: any) => {
             const updatedUser = await tx.user.update({
@@ -801,26 +796,15 @@ export class AuthService {
                 },
             });
 
-            if (shouldReverifySeller && user.sellerProfile) {
-                await tx.sellerProfile.update({
-                    where: { id: user.sellerProfile.id },
-                    data: {
-                        verificationStatus: VerificationStatus.PENDING,
-                        rejectionReason: null,
-                    },
-                });
-
+            if (emailChanged) {
                 await logAudit(tx, {
                     actorId: userId,
                     subsystem: "AUTH",
-                    action: AUDIT_ACTIONS.SELLER_REVERIFICATION_REQUIRED,
-                    targetId: user.sellerProfile.id,
+                    action: "USER_EMAIL_UPDATED",
+                    targetId: userId,
                     details: {
-                        targetType: "SELLER_PROFILE",
-                        ownerUserId: userId,
+                        targetType: "USER",
                         changedFields: ["email"],
-                        previousStatus: user.sellerProfile.verificationStatus,
-                        newStatus: VerificationStatus.PENDING,
                     },
                 });
             }
@@ -830,7 +814,7 @@ export class AuthService {
 
         return {
             ...updated,
-            requiresAdminVerification: shouldReverifySeller,
+            requiresAdminVerification: false,
         };
     }
 }
