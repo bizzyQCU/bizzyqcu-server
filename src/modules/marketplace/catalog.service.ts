@@ -26,16 +26,16 @@ const ORDER_BY: Record<ProductSort, Prisma.ProductOrderByWithRelationInput> = {
 
 export class CatalogService {
   static async searchProducts(q: ProductSearch) {
-    const sellerProfileFilter: Prisma.SellerProfileWhereInput | undefined =
-      q.sellerType || q.paymongoVerified !== undefined
-        ? {
-            ...(q.sellerType ? { sellerType: q.sellerType } : {}),
-            ...(q.paymongoVerified !== undefined ? { isPaymongoVerified: q.paymongoVerified } : {}),
-          }
-        : undefined;
+    const sellerProfileFilter: Prisma.SellerProfileWhereInput = {
+      verificationStatus: "VERIFIED",
+      user: { isBanned: false },
+      ...(q.sellerType ? { sellerType: q.sellerType } : {}),
+      ...(q.paymongoVerified !== undefined ? { isPaymongoVerified: q.paymongoVerified } : {}),
+    };
 
     // Prisma ignores undefined values, so unset filters simply drop out.
     const where: Prisma.ProductWhereInput = {
+      deletedAt: null,
       approvalStatus: "VERIFIED",
       isAvailable: true,
       stockQuantity: { gt: 0 },

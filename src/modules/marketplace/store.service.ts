@@ -1,5 +1,6 @@
 import { prisma, Prisma, SellerType } from "../../config/db";
 import { AppError } from "../../utils/AppError";
+import { AUDIT_ACTIONS, logAudit } from "../../utils/audit";
 
 export type PublicStoresQuery = {
   search?: string;
@@ -134,11 +135,14 @@ export class StoreService {
         sellerProfile: {
           select: {
             sellerType: true,
+            verificationStatus: true,
             isPaymongoVerified: true,
+            user: { select: { isBanned: true } },
           },
         },
         products: {
           where: {
+            deletedAt: null,
             approvalStatus: "VERIFIED",
             isAvailable: true,
           },
@@ -154,11 +158,17 @@ export class StoreService {
       },
     });
 
-    if (!store || store.approvalStatus !== "VERIFIED") {
+    if (
+      !store ||
+      store.approvalStatus !== "VERIFIED" ||
+      store.sellerProfile?.verificationStatus !== "VERIFIED" ||
+      store.sellerProfile?.user?.isBanned
+    ) {
       throw new AppError("Store not found or not yet approved.", 404);
     }
 
-    return store;
+    const { user: _owner, ...safeSellerProfile } = store.sellerProfile;
+    return { ...store, sellerProfile: safeSellerProfile };
   }
 
   // Retrieve public store profile by slug
@@ -169,11 +179,14 @@ export class StoreService {
         sellerProfile: {
           select: {
             sellerType: true,
+            verificationStatus: true,
             isPaymongoVerified: true,
+            user: { select: { isBanned: true } },
           },
         },
         products: {
           where: {
+            deletedAt: null,
             approvalStatus: "VERIFIED",
             isAvailable: true,
           },
@@ -189,11 +202,17 @@ export class StoreService {
       },
     });
 
-    if (!store || store.approvalStatus !== "VERIFIED") {
+    if (
+      !store ||
+      store.approvalStatus !== "VERIFIED" ||
+      store.sellerProfile?.verificationStatus !== "VERIFIED" ||
+      store.sellerProfile?.user?.isBanned
+    ) {
       throw new AppError("Store not found or not yet approved.", 404);
     }
 
-    return store;
+    const { user: _owner, ...safeSellerProfile } = store.sellerProfile;
+    return { ...store, sellerProfile: safeSellerProfile };
   }
 
   // Public: List verified stores with pagination and filtering
@@ -201,37 +220,37 @@ export class StoreService {
     const page = q.page && q.page > 0 ? Number(q.page) : 1;
     const limit = q.limit && q.limit > 0 ? Math.min(50, Number(q.limit)) : 12;
 
-    const sellerProfileFilter: Prisma.SellerProfileWhereInput | undefined =
-      q.sellerType || q.paymongoVerified !== undefined
-        ? {
-            ...(q.sellerType ? { sellerType: q.sellerType } : {}),
-            ...(q.paymongoVerified !== undefined ? { isPaymongoVerified: q.paymongoVerified } : {}),
-          }
-        : undefined;
+    const sellerProfileFilter: Prisma.SellerProfileWhereInput = {
+      verificationStatus: "VERIFIED",
+      user: { isBanned: false },
+      ...(q.sellerType ? { sellerType: q.sellerType } : {}),
+      ...(q.paymongoVerified !== undefined ? { isPaymongoVerified: q.paymongoVerified } : {}),
+    };
 
     const where: Prisma.StoreWhereInput = {
       approvalStatus: "VERIFIED",
       ...(q.openOnly === true ? { isOpen: true } : {}),
-      ...(sellerProfileFilter ? { sellerProfile: sellerProfileFilter } : {}),
+      sellerProfile: sellerProfileFilter,
       ...(q.categoryId
         ? {
-            products: {
-              some: {
-                approvalStatus: "VERIFIED",
-                isAvailable: true,
-                categoryId: q.categoryId,
-              },
+          products: {
+            some: {
+              deletedAt: null,
+              approvalStatus: "VERIFIED",
+              isAvailable: true,
+              categoryId: q.categoryId,
             },
-          }
+          },
+        }
         : {}),
       ...(q.search
         ? {
-            OR: [
-              { name: { contains: q.search, mode: "insensitive" } },
-              { description: { contains: q.search, mode: "insensitive" } },
-              { pickupLocation: { contains: q.search, mode: "insensitive" } },
-            ],
-          }
+          OR: [
+            { name: { contains: q.search, mode: "insensitive" } },
+            { description: { contains: q.search, mode: "insensitive" } },
+            { pickupLocation: { contains: q.search, mode: "insensitive" } },
+          ],
+        }
         : {}),
     };
 
@@ -257,6 +276,7 @@ export class StoreService {
           },
           products: {
             where: {
+              deletedAt: null,
               approvalStatus: "VERIFIED",
               isAvailable: true,
             },
@@ -314,7 +334,15 @@ export class StoreService {
       where: {
         sellerProfile: { userId },
       },
-      select: { id: true, name: true, approvalStatus: true },
+      select: {
+        id: true,
+        name: true,
+        description: true,
+        logoUrl: true,
+        bannerUrl: true,
+        pickupLocation: true,
+        approvalStatus: true,
+      },
     });
 
     if (!store) {
@@ -322,18 +350,33 @@ export class StoreService {
     }
 
     const updateData: any = { ...data };
-
-    const updatesProfileFields = [
+    const profileFields = [
       "name",
       "description",
       "logoUrl",
       "bannerUrl",
       "pickupLocation",
-    ].some((key) => (data as Record<string, unknown>)[key] !== undefined);
+    ] as const;
 
-    if (store.approvalStatus === "REJECTED" && updatesProfileFields) {
+    const changedProfileFields = profileFields.filter((key) => {
+      const nextVal = (data as Record<string, unknown>)[key];
+      if (nextVal === undefined) return false;
+      const currentVal = (store as Record<string, unknown>)[key] ?? null;
+      return (nextVal ?? null) !== currentVal;
+    });
+
+    const suppliedProfileFields = profileFields.some(
+      (key) => (data as Record<string, unknown>)[key] !== undefined
+    );
+
+    const requiresReverification =
+      changedProfileFields.length > 0 ||
+      (store.approvalStatus === "REJECTED" && suppliedProfileFields);
+
+    if (requiresReverification) {
       updateData.approvalStatus = "PENDING";
       updateData.rejectionReason = null;
+      updateData.lastProfileChange = new Date();
     }
 
     if (data.name && data.name !== store.name) {
@@ -350,9 +393,35 @@ export class StoreService {
       updateData.slug = await this.generateUniqueSlug(data.name, store.id);
     }
 
-    return prisma.store.update({
-      where: { id: store.id },
-      data: updateData,
+    if (!requiresReverification) {
+      return prisma.store.update({
+        where: { id: store.id },
+        data: updateData,
+      });
+    }
+
+    return prisma.$transaction(async (tx: any) => {
+      const updated = await tx.store.update({
+        where: { id: store.id },
+        data: updateData,
+      });
+
+      await logAudit(tx, {
+        actorId: userId,
+        subsystem: "MARKETPLACE",
+        action: AUDIT_ACTIONS.STORE_REVERIFICATION_REQUIRED,
+        targetId: store.id,
+        details: {
+          targetType: "STORE",
+          ownerUserId: userId,
+          changedFields:
+            changedProfileFields.length > 0 ? changedProfileFields : ["resubmit"],
+          previousStatus: store.approvalStatus,
+          newStatus: "PENDING",
+        },
+      });
+
+      return updated;
     });
   }
 

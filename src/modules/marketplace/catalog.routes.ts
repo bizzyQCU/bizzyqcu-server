@@ -2,7 +2,7 @@ import { Router } from "express";
 import { CatalogController } from "./catalog.controller";
 import { validate } from "../../middlewares/validate.middleware";
 import { requireAuth } from "../../middlewares/auth.middleware";
-import { requireRole } from "../../middlewares/rbac.middleware";
+import { notRestricted, requireRole } from "../../middlewares/rbac.middleware";
 import {
   searchProductsSchema,
   setStockSchema,
@@ -18,10 +18,11 @@ router.get("/products", validate(searchProductsSchema), CatalogController.search
 // Seller-only
 const seller = [requireAuth, requireRole("SELLER")];
 
-router.patch("/products/:id/stock", ...seller, validate(setStockSchema), CatalogController.setStock);
+router.patch("/products/:id/stock", ...seller, notRestricted, validate(setStockSchema), CatalogController.setStock);
 router.patch(
   "/products/:id/availability",
   ...seller,
+  notRestricted,
   validate(setAvailabilitySchema),
   CatalogController.setAvailability
 );

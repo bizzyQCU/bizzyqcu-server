@@ -5,6 +5,12 @@ import {
     VerificationStatus,
 } from "../config/db";
 import { AppError } from "../utils/AppError";
+import {
+    formatMuteMessage,
+    formatRestrictionMessage,
+    isEffectivelyMuted,
+    isEffectivelyRestricted,
+} from "../utils/moderation";
 
 // ==========================================
 // GENERIC ROLE-BASED ACCESS CONTROL
@@ -103,6 +109,57 @@ export const isVerified = (
         return next(
             new AppError(
                 "Your account is not yet verified.",
+                403
+            )
+        );
+    }
+
+    next();
+};
+
+/**
+ * Blocks accounts that are actively restricted from marketplace transactions.
+ */
+export const notRestricted = (
+    req: Request,
+    _res: Response,
+    next: NextFunction
+) => {
+    if (!req.user) {
+        return next(new AppError("Authentication required.", 401));
+    }
+
+    if (isEffectivelyRestricted(req.user)) {
+        return next(
+            new AppError(
+                formatRestrictionMessage(
+                    req.user.restrictionReason,
+                    req.user.restrictedUntil
+                ),
+                403
+            )
+        );
+    }
+
+    next();
+};
+
+/**
+ * Blocks accounts that are actively muted from sending order chat messages.
+ */
+export const notMuted = (
+    req: Request,
+    _res: Response,
+    next: NextFunction
+) => {
+    if (!req.user) {
+        return next(new AppError("Authentication required.", 401));
+    }
+
+    if (isEffectivelyMuted(req.user)) {
+        return next(
+            new AppError(
+                formatMuteMessage(req.user.muteReason, req.user.mutedUntil),
                 403
             )
         );

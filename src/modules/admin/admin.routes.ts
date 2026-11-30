@@ -3,6 +3,7 @@ import { AdminController } from "./admin.controller";
 import { VerificationController } from "./verification.controller";
 import { AnalyticsController } from "./analytics.controller";
 import { DisputesController } from "./disputes.controller";
+import { ModerationController } from "./moderation.controller";
 import { RefundsController } from "../refunds/refunds.controller";
 import {
   listRefundsSchema,
@@ -43,6 +44,13 @@ import {
   getTransactionLogsQuerySchema,
   getTransactionByIdSchema,
 } from "./admin.validation";
+import {
+  listUsersModerationSchema,
+  moderateUserSchema,
+  listAdminProductsSchema,
+  moderateProductSchema,
+  deleteAdminProductSchema,
+} from "./moderation.validation";
 
 const router = Router();
 
@@ -238,6 +246,45 @@ router.get(
   "/transactions/:transactionId",
   validate(getTransactionByIdSchema),
   AdminController.getTransactionById
+);
+
+// ---------------------------------------------------------------------------
+// User Moderation (Ban, Kick, Restrict, Mute) & Product Controls
+// ---------------------------------------------------------------------------
+
+/** GET /api/v1/admin/users - List buyers & sellers with moderation status */
+router.get(
+  "/users",
+  validate(listUsersModerationSchema),
+  ModerationController.listUsers
+);
+
+/** POST /api/v1/admin/users/:userId/moderate - Ban/Unban, Kick, Restrict/Unrestrict, Mute/Unmute */
+router.post(
+  "/users/:userId/moderate",
+  validate(moderateUserSchema),
+  ModerationController.moderateUser
+);
+
+/** GET /api/v1/admin/products - List all non-deleted products across all approval statuses */
+router.get(
+  "/products",
+  validate(listAdminProductsSchema),
+  ModerationController.listProducts
+);
+
+/** PATCH /api/v1/admin/products/:productId/moderate - Review/approve/reject/takedown any product */
+router.patch(
+  "/products/:productId/moderate",
+  validate(moderateProductSchema),
+  ModerationController.moderateProduct
+);
+
+/** DELETE /api/v1/admin/products/:productId - Admin delete product with audit log */
+router.delete(
+  "/products/:productId",
+  validate(deleteAdminProductSchema),
+  ModerationController.deleteProduct
 );
 
 export default router;

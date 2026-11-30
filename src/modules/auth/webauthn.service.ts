@@ -11,6 +11,11 @@ import { prisma, UserRole, VerificationStatus } from "../../config/db";
 import { AppError } from "../../utils/AppError";
 import { generateAccessToken } from "../../utils/jwt";
 import { webAuthnConfig } from "../../config/webauthn";
+import {
+    USER_MODERATION_SELECT,
+    buildModerationSnapshot,
+    formatBanMessage,
+} from "../../utils/moderation";
 
 // ==========================================
 // CHALLENGE CONFIGURATION
@@ -312,6 +317,8 @@ export class WebAuthnService {
             select: {
                 id: true,
                 role: true,
+                isBanned: true,
+                banReason: true,
                 sellerProfile: {
                     select: {
                         id: true,
@@ -332,6 +339,10 @@ export class WebAuthnService {
                 "No registered passkey found for this account.",
                 404
             );
+        }
+
+        if (user.isBanned) {
+            throw new AppError(formatBanMessage(user.banReason), 403);
         }
 
         if (portal === "seller" && user.role === UserRole.BUYER && !user.sellerProfile) {
@@ -387,6 +398,10 @@ export class WebAuthnService {
                 "Invalid passkey authentication.",
                 401
             );
+        }
+
+        if (user.isBanned) {
+            throw new AppError(formatBanMessage(user.banReason), 403);
         }
 
         if (portal === "seller" && user.role === UserRole.BUYER && !user.sellerProfile) {
@@ -496,7 +511,7 @@ export class WebAuthnService {
         });
 
         // Issue JWT only after successful passkey verification
-        const accessToken = generateAccessToken(user.id);
+        const accessToken = generateAccessToken(user.id, user.tokenVersion ?? 0);
 
         return {
             token: accessToken, // Compatible with client expectations
@@ -514,6 +529,7 @@ export class WebAuthnService {
                 sellerType: user.sellerProfile?.sellerType ?? null,
                 sellerStatus: user.sellerProfile?.verificationStatus ?? null,
                 sellerProfile: user.sellerProfile ?? null,
+                ...buildModerationSnapshot(user),
             },
         };
     }

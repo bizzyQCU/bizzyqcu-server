@@ -18,11 +18,11 @@ import { PayMongoService } from "./paymongo.service";
 import { env } from "../../config/env";
 import { parseDateRangeFilter, splitCsvParam } from "../../utils/queryFilters";
 import {
+import {
   hasPerishableOrderItems,
   PERISHABLE_NON_CANCELLABLE_MESSAGE,
   withPerishableOrder,
 } from "../../utils/perishable";
-
 type CheckoutData = {
   buyerId: string;
   deliveryMethod: DeliveryMethod;
@@ -489,6 +489,30 @@ export class OrdersService {
     messageText: string,
     actor: { id: string; role: UserRole }
   ) {
+    const sender = await prisma.user.findUnique({
+      where: { id: senderId },
+      select: {
+        id: true,
+        isBanned: true,
+        banReason: true,
+        isMuted: true,
+        muteReason: true,
+        mutedUntil: true,
+      },
+    });
+    if (!sender) {
+      throw new AppError("User account not found.", 404);
+    }
+    if (sender.isBanned) {
+      throw new AppError(formatBanMessage(sender.banReason), 403);
+    }
+    if (isEffectivelyMuted(sender)) {
+      throw new AppError(
+        formatMuteMessage(sender.muteReason, sender.mutedUntil),
+        403
+      );
+    }
+
     const order = await this.assertCanAccessOrder(orderId, actor);
 
     const created = await prisma.orderMessage.create({
@@ -578,6 +602,30 @@ export class OrdersService {
   }
 
   private static async createOrderFromCart(data: CheckoutData) {
+    const buyer = await prisma.user.findUnique({
+      where: { id: data.buyerId },
+      select: {
+        id: true,
+        isBanned: true,
+        banReason: true,
+        isRestricted: true,
+        restrictionReason: true,
+        restrictedUntil: true,
+      },
+    });
+    if (!buyer) {
+      throw new AppError("Buyer account not found.", 404);
+    }
+    if (buyer.isBanned) {
+      throw new AppError(formatBanMessage(buyer.banReason), 403);
+    }
+    if (isEffectivelyRestricted(buyer)) {
+      throw new AppError(
+        formatRestrictionMessage(buyer.restrictionReason, buyer.restrictedUntil),
+        403
+      );
+    }
+
     const isDirectCheckout = Boolean(data.items && data.items.length > 0);
     let checkoutItems: Array<{
       id?: string;
@@ -597,8 +645,17 @@ export class OrdersService {
               sellerProfile: {
                 select: {
                   userId: true,
+                  verificationStatus: true,
                   isPaymongoVerified: true,
                   paymongoSubAccountId: true,
+                  user: {
+                    select: {
+                      id: true,
+                      isBanned: true,
+                      isRestricted: true,
+                      restrictedUntil: true,
+                    },
+                  },
                 },
               },
             },
@@ -631,8 +688,17 @@ export class OrdersService {
                       sellerProfile: {
                         select: {
                           userId: true,
+                          verificationStatus: true,
                           isPaymongoVerified: true,
                           paymongoSubAccountId: true,
+                          user: {
+                            select: {
+                              id: true,
+                              isBanned: true,
+                              isRestricted: true,
+                              restrictedUntil: true,
+                            },
+                          },
                         },
                       },
                     },
@@ -662,7 +728,14 @@ export class OrdersService {
     // Validate every seller, product status, stock, and PayMongo readiness
     for (const items of byStore.values()) {
       const store = items[0].product.store;
-      if (!store.isOpen || store.approvalStatus !== "VERIFIED") {
+      const storeOwner = store.sellerProfile?.user;
+      if (
+        !store.isOpen ||
+        store.approvalStatus !== "VERIFIED" ||
+        store.sellerProfile?.verificationStatus !== "VERIFIED" ||
+        storeOwner?.isBanned ||
+        (storeOwner && isEffectivelyRestricted(storeOwner))
+      ) {
         throw new AppError(
           `Store "${store.name}" is currently unavailable for checkout.`,
           409
@@ -689,7 +762,11 @@ export class OrdersService {
 
       for (const item of items) {
         const product = item.product;
-        if (!product.isAvailable || product.approvalStatus !== "VERIFIED") {
+        if (
+          product.deletedAt !== null ||
+          !product.isAvailable ||
+          product.approvalStatus !== "VERIFIED"
+        ) {
           throw new AppError(
             `Product "${product.name}" is no longer available for purchase.`,
             409

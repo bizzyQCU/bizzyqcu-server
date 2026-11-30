@@ -2,6 +2,42 @@ import { prisma } from "../../config/db";
 import { AppError } from "../../utils/AppError";
 import { withPerishableProduct } from "../../utils/perishable";
 
+const CART_ITEMS_INCLUDE = {
+  items: {
+    include: {
+      product: {
+        select: {
+          id: true,
+          name: true,
+          price: true,
+          imageUrls: true,
+          stockQuantity: true,
+          isAvailable: true,
+          approvalStatus: true,
+          deletedAt: true,
+          store: {
+            select: {
+              id: true,
+              name: true,
+              pickupLocation: true,
+              isOpen: true,
+              approvalStatus: true,
+              sellerProfile: {
+                select: {
+                  verificationStatus: true,
+                  isPaymongoVerified: true,
+                  user: { select: { isBanned: true } },
+                },
+              },
+            },
+          },
+        },
+      },
+    },
+    orderBy: { id: "asc" as const },
+  },
+};
+
 export class CartService {
   /**
    * Retrieves the current user's shopping cart or initializes a new one.
@@ -116,13 +152,19 @@ export class CartService {
             name: true,
             isOpen: true,
             approvalStatus: true,
-            sellerProfile: { select: { userId: true } },
+            sellerProfile: {
+              select: {
+                userId: true,
+                verificationStatus: true,
+                user: { select: { isBanned: true } },
+              },
+            },
           },
         },
       },
     });
 
-    if (!product) {
+    if (!product || product.deletedAt !== null) {
       throw new AppError("Product not found.", 404);
     }
 
@@ -136,7 +178,9 @@ export class CartService {
       product.approvalStatus !== "VERIFIED" ||
       !product.isAvailable ||
       product.store.approvalStatus !== "VERIFIED" ||
-      !product.store.isOpen
+      product.store.sellerProfile?.verificationStatus !== "VERIFIED" ||
+      !product.store.isOpen ||
+      product.store.sellerProfile?.user?.isBanned
     ) {
       throw new AppError("This product is currently unavailable for purchase.", 400);
     }
@@ -185,10 +229,14 @@ export class CartService {
             stockQuantity: true,
             isAvailable: true,
             approvalStatus: true,
+            deletedAt: true,
             store: {
               select: {
                 isOpen: true,
                 approvalStatus: true,
+                sellerProfile: {
+                  select: { user: { select: { isBanned: true } } },
+                },
               },
             },
           },
@@ -201,10 +249,12 @@ export class CartService {
     }
 
     if (
+      cartItem.product.deletedAt !== null ||
       !cartItem.product.isAvailable ||
       cartItem.product.approvalStatus !== "VERIFIED" ||
       !cartItem.product.store.isOpen ||
-      cartItem.product.store.approvalStatus !== "VERIFIED"
+      cartItem.product.store.approvalStatus !== "VERIFIED" ||
+      cartItem.product.store.sellerProfile?.user?.isBanned
     ) {
       throw new AppError("This product is currently unavailable for purchase.", 400);
     }
