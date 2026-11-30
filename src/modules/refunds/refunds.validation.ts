@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { hasValidDateRange, optionalBlankString, optionalDateQuery } from "../../utils/queryFilters";
 
 export const REFUND_REASON_CATEGORIES = [
   "ITEM_NOT_RECEIVED",
@@ -37,13 +38,22 @@ export const createRefundSchema = z.object({
 });
 
 export const listRefundsSchema = z.object({
-  query: z.object({
-    status: z
-      .enum(["REQUESTED", "SELLER_APPROVED", "SELLER_REJECTED", "APPROVED", "REJECTED", "PROCESSED"])
-      .optional(),
-    page: z.coerce.number().int().min(1).optional(),
-    limit: z.coerce.number().int().min(1).max(100).optional(),
-  }),
+  query: z
+    .object({
+      status: z
+        .enum(["REQUESTED", "SELLER_APPROVED", "SELLER_REJECTED", "APPROVED", "REJECTED", "PROCESSED"])
+        .optional(),
+      search: optionalBlankString,
+      from: optionalDateQuery,
+      to: optionalDateQuery,
+      sort: z.enum(["newest", "oldest", "amount_desc"]).default("newest"),
+      page: z.coerce.number().int().min(1).optional(),
+      limit: z.coerce.number().int().min(1).max(100).optional(),
+    })
+    .refine((q) => hasValidDateRange(q.from, q.to), {
+      message: "Start date cannot be after end date",
+      path: ["from"],
+    }),
 });
 
 export const sellerDecisionSchema = z.object({

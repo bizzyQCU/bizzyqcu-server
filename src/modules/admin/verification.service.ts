@@ -54,15 +54,20 @@ export class VerificationService {
     page: number;
     limit: number;
     search?: string;
+    sellerType?: "STUDENT_ENTERPRISE" | "RECOGNIZED_ORGANIZATION" | "INDEPENDENT_SELLER";
+    memberType?: "STUDENT" | "FACULTY" | "STAFF";
+    sort?: "oldest" | "newest";
   }) {
-    const { type, page, limit } = input;
+    const { type, page, limit, sellerType, memberType, sort = "oldest" } = input;
     const search = input.search?.trim();
+    const orderDir = sort === "newest" ? "desc" : "asc";
     const { skip, take } = skipTake(page, limit);
 
     switch (type) {
       case "user": {
         const where: Prisma.UserWhereInput = {
           verificationStatus: "PENDING",
+          ...(memberType ? { memberType } : {}),
           ...(search
             ? {
                 OR: [
@@ -85,7 +90,7 @@ export class VerificationService {
               liveSelfieUrl: true,
               createdAt: true,
             },
-            orderBy: { createdAt: "asc" },
+            orderBy: { createdAt: orderDir },
             skip,
             take,
           }),
@@ -97,6 +102,7 @@ export class VerificationService {
       case "seller": {
         const where: Prisma.SellerProfileWhereInput = {
           verificationStatus: "PENDING",
+          ...(sellerType ? { sellerType } : {}),
           ...(search
             ? {
                 OR: [
@@ -134,7 +140,7 @@ export class VerificationService {
               },
               store: { select: { id: true, name: true, slug: true, approvalStatus: true } },
             },
-            orderBy: { createdAt: "asc" },
+            orderBy: { createdAt: orderDir },
             skip,
             take,
           }),
@@ -146,6 +152,7 @@ export class VerificationService {
       case "store": {
         const where: Prisma.StoreWhereInput = {
           approvalStatus: "PENDING",
+          ...(sellerType ? { sellerProfile: { sellerType } } : {}),
           ...(search
             ? {
                 OR: [
@@ -186,7 +193,7 @@ export class VerificationService {
                 },
               },
             },
-            orderBy: { createdAt: "asc" },
+            orderBy: { createdAt: orderDir },
             skip,
             take,
           }),
@@ -198,6 +205,7 @@ export class VerificationService {
       case "product": {
         const where: Prisma.ProductWhereInput = {
           approvalStatus: "PENDING",
+          ...(sellerType ? { store: { sellerProfile: { sellerType } } } : {}),
           ...(search
             ? {
                 OR: [
@@ -240,7 +248,7 @@ export class VerificationService {
                 },
               },
             },
-            orderBy: { createdAt: "asc" },
+            orderBy: { createdAt: orderDir },
             skip,
             take,
           }),
@@ -258,6 +266,17 @@ export class VerificationService {
           verificationStatus: "VERIFIED",
           isPaymongoVerified: false,
           paymongoSubAccountId: { not: null },
+          ...(sellerType ? { sellerType } : {}),
+          ...(search
+            ? {
+                OR: [
+                  { paymongoSubAccountId: { contains: search, mode: "insensitive" } },
+                  { user: { fullName: { contains: search, mode: "insensitive" } } },
+                  { user: { qcuIdNumber: { contains: search, mode: "insensitive" } } },
+                  { store: { name: { contains: search, mode: "insensitive" } } },
+                ],
+              }
+            : {}),
         };
         const [items, total] = await Promise.all([
           prisma.sellerProfile.findMany({
@@ -286,7 +305,7 @@ export class VerificationService {
                 },
               },
             },
-            orderBy: { updatedAt: "asc" },
+            orderBy: { updatedAt: orderDir },
             skip,
             take,
           }),

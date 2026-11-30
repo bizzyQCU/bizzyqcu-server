@@ -1,4 +1,27 @@
 import { z } from "zod";
+import { hasValidDateRange, optionalBlankString, optionalDateQuery } from "../../utils/queryFilters";
+
+export const listOrdersQuerySchema = z.object({
+  query: z
+    .object({
+      search: optionalBlankString,
+      status: optionalBlankString,
+      paymentStatus: optionalBlankString,
+      paymentMethod: z.enum(["CASH", "GCASH_PAYMONGO"]).optional(),
+      deliveryMethod: z.enum(["ROOM_TO_ROOM", "PICKUP"]).optional(),
+      from: optionalDateQuery,
+      to: optionalDateQuery,
+      sort: z.enum(["newest", "oldest", "total_desc", "total_asc"]).default("newest"),
+      page: z.coerce.number().int().positive().optional(),
+      limit: z.coerce.number().int().positive().max(100).optional(),
+    })
+    .refine((q) => hasValidDateRange(q.from, q.to), {
+      message: "Start date cannot be after end date",
+      path: ["from"],
+    }),
+});
+
+export type ListOrdersQuery = z.infer<typeof listOrdersQuerySchema>["query"];
 
 export const createOrderSchema = z.object({
   body: z

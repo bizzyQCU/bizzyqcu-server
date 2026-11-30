@@ -16,6 +16,7 @@ import {
 } from "./order.state";
 import { PayMongoService } from "./paymongo.service";
 import { env } from "../../config/env";
+import { parseDateRangeFilter, splitCsvParam } from "../../utils/queryFilters";
 
 type CheckoutData = {
   buyerId: string;
@@ -183,14 +184,65 @@ export class OrdersService {
     }
   }
 
+  private static buildOrderQueryArgs(query: {
+    search?: string;
+    status?: string;
+    paymentStatus?: string;
+    paymentMethod?: "CASH" | "GCASH_PAYMONGO";
+    deliveryMethod?: "ROOM_TO_ROOM" | "PICKUP";
+    from?: string;
+    to?: string;
+    sort?: "newest" | "oldest" | "total_desc" | "total_asc";
+    page?: number;
+    limit?: number;
+  } = {}) {
+    const statuses = splitCsvParam(query.status);
+    const paymentStatuses = splitCsvParam(query.paymentStatus);
+    const createdAt = parseDateRangeFilter(query.from, query.to);
+
+    const where: any = {
+      ...(statuses.length > 0 ? { orderStatus: { in: statuses } } : {}),
+      ...(paymentStatuses.length > 0 ? { payment: { is: { status: { in: paymentStatuses } } } } : {}),
+      ...(query.paymentMethod ? { paymentMethod: query.paymentMethod } : {}),
+      ...(query.deliveryMethod ? { deliveryMethod: query.deliveryMethod } : {}),
+      ...(createdAt ? { createdAt } : {}),
+      ...(query.search
+        ? {
+            OR: [
+              { orderNumber: { contains: query.search, mode: "insensitive" } },
+              { buyer: { fullName: { contains: query.search, mode: "insensitive" } } },
+              { buyer: { qcuIdNumber: { contains: query.search, mode: "insensitive" } } },
+              { store: { name: { contains: query.search, mode: "insensitive" } } },
+              { items: { some: { productNameSnapshot: { contains: query.search, mode: "insensitive" } } } },
+            ],
+          }
+        : {}),
+    };
+
+    const orderBy =
+      query.sort === "oldest"
+        ? { createdAt: "asc" as const }
+        : query.sort === "total_desc"
+          ? { totalAmount: "desc" as const }
+          : query.sort === "total_asc"
+            ? { totalAmount: "asc" as const }
+            : { createdAt: "desc" as const };
+
+    const take = query.limit && query.limit > 0 ? Math.min(100, Number(query.limit)) : undefined;
+    const skip = take && query.page && query.page > 0 ? (Number(query.page) - 1) * take : undefined;
+
+    return { where, orderBy, ...(skip !== undefined ? { skip } : {}), ...(take !== undefined ? { take } : {}) };
+  }
+
   /**
    * Fetches the order history for the authenticated buyer.
    */
-  static async getUserOrders(buyerId: string) {
+  static async getUserOrders(buyerId: string, query: Parameters<typeof OrdersService.buildOrderQueryArgs>[0] = {}) {
     await this.expireStalePendingOrders().catch(() => { });
+    const args = this.buildOrderQueryArgs(query);
 
     return prisma.order.findMany({
-      where: { buyerId },
+      where: { buyerId, ...args.where },
       include: {
         store: { select: { id: true, name: true, pickupLocation: true } },
         items: true,
@@ -221,14 +273,16 @@ export class OrdersService {
         },
         _count: { select: { messages: true } },
       },
-      orderBy: { createdAt: "desc" },
+      orderBy: args.orderBy,
+      ...(args.skip !== undefined ? { skip: args.skip } : {}),
+      ...(args.take !== undefined ? { take: args.take } : {}),
     });
   }
 
   /**
    * Fetches incoming orders received by the authenticated seller's store.
    */
-  static async getSellerOrders(sellerUserId: string) {
+  static async getSellerOrders(sellerUserId: string, query: Parameters<typeof OrdersService.buildOrderQueryArgs>[0] = {}) {
     await this.expireStalePendingOrders().catch(() => { });
 
     const store = await prisma.store.findFirst({
@@ -240,8 +294,10 @@ export class OrdersService {
       throw new AppError("No registered store found for this seller account.", 404);
     }
 
+    const args = this.buildOrderQueryArgs(query);
+
     return prisma.order.findMany({
-      where: { storeId: store.id },
+      where: { storeId: store.id, ...args.where },
       include: {
         buyer: {
           select: {
@@ -271,7 +327,9 @@ export class OrdersService {
         refundRequests: { orderBy: { createdAt: "desc" } },
         _count: { select: { messages: true } },
       },
-      orderBy: { createdAt: "desc" },
+      orderBy: args.orderBy,
+      ...(args.skip !== undefined ? { skip: args.skip } : {}),
+      ...(args.take !== undefined ? { take: args.take } : {}),
     });
   }
 

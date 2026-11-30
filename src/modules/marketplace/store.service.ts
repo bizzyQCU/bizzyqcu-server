@@ -5,7 +5,9 @@ export type PublicStoresQuery = {
   search?: string;
   categoryId?: string;
   sellerType?: SellerType;
-  sort?: "newest" | "name_asc";
+  openOnly?: boolean;
+  paymongoVerified?: boolean;
+  sort?: "newest" | "name_asc" | "products_desc";
   page: number;
   limit: number;
 };
@@ -199,9 +201,18 @@ export class StoreService {
     const page = q.page && q.page > 0 ? Number(q.page) : 1;
     const limit = q.limit && q.limit > 0 ? Math.min(50, Number(q.limit)) : 12;
 
+    const sellerProfileFilter: Prisma.SellerProfileWhereInput | undefined =
+      q.sellerType || q.paymongoVerified !== undefined
+        ? {
+            ...(q.sellerType ? { sellerType: q.sellerType } : {}),
+            ...(q.paymongoVerified !== undefined ? { isPaymongoVerified: q.paymongoVerified } : {}),
+          }
+        : undefined;
+
     const where: Prisma.StoreWhereInput = {
       approvalStatus: "VERIFIED",
-      ...(q.sellerType ? { sellerProfile: { sellerType: q.sellerType } } : {}),
+      ...(q.openOnly === true ? { isOpen: true } : {}),
+      ...(sellerProfileFilter ? { sellerProfile: sellerProfileFilter } : {}),
       ...(q.categoryId
         ? {
             products: {
@@ -224,10 +235,17 @@ export class StoreService {
         : {}),
     };
 
+    const orderBy: Prisma.StoreOrderByWithRelationInput[] =
+      q.sort === "name_asc"
+        ? [{ name: "asc" }]
+        : q.sort === "products_desc"
+          ? [{ products: { _count: "desc" } }, { createdAt: "desc" }]
+          : [{ createdAt: "desc" }];
+
     const [stores, total] = await Promise.all([
       prisma.store.findMany({
         where,
-        orderBy: q.sort === "name_asc" ? { name: "asc" } : { createdAt: "desc" },
+        orderBy,
         skip: (page - 1) * limit,
         take: limit,
         include: {
