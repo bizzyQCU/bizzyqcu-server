@@ -147,6 +147,8 @@ model User {
   cart                Cart?
   buyerOrders         Order[]            @relation("BuyerOrders")
   sentMessages        OrderMessage[]
+  buyerConversations  Conversation[]     @relation("BuyerConversations")
+  sellerConversations Conversation[]     @relation("SellerConversations")
   complaintsFiled     Complaint[]        @relation("Complainant")
   auditLogs           AuditLog[]
   refundRequests      RefundRequest[]    @relation("BuyerRefunds")
@@ -292,6 +294,9 @@ model Order {
   buyer               User           @relation("BuyerOrders", fields: [buyerId], references: [id])
   storeId             String
   store               Store          @relation(fields: [storeId], references: [id])
+  conversationId      String
+  conversation        Conversation   @relation(fields: [conversationId], references: [id], onDelete: Restrict)
+  ticket              ConversationTicket?
 
   totalAmount         Decimal        @db.Decimal(10, 2)
   paymentMethod       PaymentMethod
@@ -331,6 +336,7 @@ model Order {
   @@unique([idempotencyKey, storeId])
   @@index([buyerId, idempotencyKey])
   @@index([orderStatus, expiresAt])
+  @@index([conversationId, createdAt])
 }
 
 model OrderItem {
@@ -455,13 +461,46 @@ model Notification {
 }
 
 model OrderMessage {
-  id                  String   @id @default(uuid())
-  orderId             String
-  order               Order    @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  id                  String       @id @default(uuid())
+  orderId             String?
+  order               Order?       @relation(fields: [orderId], references: [id], onDelete: SetNull)
+  conversationId      String
+  conversation        Conversation @relation(fields: [conversationId], references: [id], onDelete: Cascade)
   senderId            String
-  sender              User     @relation(fields: [senderId], references: [id])
+  sender              User         @relation(fields: [senderId], references: [id])
   message             String
-  createdAt           DateTime @default(now())
+  createdAt           DateTime     @default(now())
+
+  @@index([conversationId, createdAt])
+  @@index([orderId, createdAt])
+}
+
+model Conversation {
+  id          String               @id @default(uuid())
+  buyerId     String
+  buyer       User                 @relation("BuyerConversations", fields: [buyerId], references: [id], onDelete: Cascade)
+  sellerId    String
+  seller      User                 @relation("SellerConversations", fields: [sellerId], references: [id], onDelete: Cascade)
+  orders      Order[]
+  tickets     ConversationTicket[]
+  messages    OrderMessage[]
+  createdAt   DateTime             @default(now())
+  updatedAt   DateTime             @updatedAt
+
+  @@unique([buyerId, sellerId])
+  @@index([sellerId, updatedAt])
+  @@index([buyerId, updatedAt])
+}
+
+model ConversationTicket {
+  id             String       @id @default(uuid())
+  conversationId String
+  conversation   Conversation @relation(fields: [conversationId], references: [id], onDelete: Restrict)
+  orderId        String       @unique
+  order          Order        @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  createdAt      DateTime     @default(now())
+
+  @@index([conversationId, createdAt])
 }
 
 // ============================================================================
