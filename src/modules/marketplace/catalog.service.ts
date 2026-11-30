@@ -23,6 +23,7 @@ export class CatalogService {
   static async searchProducts(q: ProductSearch) {
     // Prisma ignores undefined values, so unset filters simply drop out.
     const where: Prisma.ProductWhereInput = {
+      deletedAt: null,
       approvalStatus: "VERIFIED",
       isAvailable: true,
       stockQuantity: { gt: 0 },
@@ -36,7 +37,11 @@ export class CatalogService {
         : undefined,
       store: {
         approvalStatus: "VERIFIED",
-        sellerProfile: q.sellerType ? { sellerType: q.sellerType } : undefined,
+        sellerProfile: {
+          verificationStatus: "VERIFIED",
+          ...(q.sellerType ? { sellerType: q.sellerType } : {}),
+          user: { isBanned: false },
+        },
       },
     };
 

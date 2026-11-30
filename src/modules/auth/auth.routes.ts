@@ -4,6 +4,7 @@ import { AuthController } from "./auth.controller";
 
 import { validate } from "../../middlewares/validate.middleware";
 import { optionalAuth, requireAuth } from "../../middlewares/auth.middleware";
+import { notRestricted } from "../../middlewares/rbac.middleware";
 import { verificationUpload } from "../../middlewares/upload.middleware";
 
 import {
@@ -72,6 +73,7 @@ router.post(
 router.post(
     "/seller-application",
     requireAuth,
+    notRestricted,
     validate(registerSellerSchema),
     AuthController.applyForSeller
 );
@@ -79,6 +81,7 @@ router.post(
 router.post(
     "/seller/register",
     requireAuth,
+    notRestricted,
     validate(registerSellerSchema),
     AuthController.applyForSeller
 );
@@ -109,6 +112,7 @@ router.post(
 router.post(
     "/seller/resubmit",
     requireAuth,
+    notRestricted,
     validate(resubmitSellerVerificationSchema),
     AuthController.resubmitSellerVerification
 );

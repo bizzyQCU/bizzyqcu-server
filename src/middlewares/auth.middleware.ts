@@ -2,6 +2,7 @@
 import { Request, Response, NextFunction } from "express";
 import jwt from "jsonwebtoken";
 import { AppError } from "../utils/AppError";
+import { formatBanMessage } from "../utils/moderation";
 import {
     prisma,
     UserRole,
@@ -15,6 +16,15 @@ export interface AuthenticatedUser {
     email: string;
     role: UserRole;
     verificationStatus: VerificationStatus;
+    isBanned: boolean;
+    banReason: string | null;
+    isRestricted: boolean;
+    restrictionReason: string | null;
+    restrictedUntil: Date | null;
+    isMuted: boolean;
+    muteReason: string | null;
+    mutedUntil: Date | null;
+    tokenVersion: number;
 }
 
 // Make req.user available throughout the backend
@@ -61,11 +71,28 @@ async function authenticateBearerHeader(
                 email: true,
                 role: true,
                 verificationStatus: true,
+                isBanned: true,
+                banReason: true,
+                isRestricted: true,
+                restrictionReason: true,
+                restrictedUntil: true,
+                isMuted: true,
+                muteReason: true,
+                mutedUntil: true,
+                tokenVersion: true,
             },
         });
 
         if (!user) {
             throw new AppError("User account not found.", 401);
+        }
+
+        if (user.isBanned) {
+            throw new AppError(formatBanMessage(user.banReason), 401);
+        }
+
+        if (typeof decoded.tv !== "number" || decoded.tv !== user.tokenVersion) {
+            throw new AppError("Session invalidated or expired. Please log in again.", 401);
         }
 
         return user;

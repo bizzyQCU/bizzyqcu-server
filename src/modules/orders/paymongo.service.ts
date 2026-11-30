@@ -3,6 +3,7 @@ import { env } from "../../config/env";
 import { isPayMongoConfigured, paymongoClient } from "../../config/paymongo";
 import { prisma, UserRole } from "../../config/db";
 import { AppError } from "../../utils/AppError";
+import { AUDIT_ACTIONS, logAudit } from "../../utils/audit";
 import { sendOrderReceiptEmail } from "../../utils/email";
 
 type CheckoutLineItem = {
@@ -452,11 +453,22 @@ export class PayMongoService {
       );
     }
 
-    let subAccountId = seller.paymongoSubAccountId;
-    let isPaymongoVerified = seller.isPaymongoVerified;
+    const nextMockReference = `pm_gcash_${data.gcashNumber}`;
+    const hasCustomPlatformSubAccount =
+      Boolean(seller.paymongoSubAccountId) &&
+      !seller.paymongoSubAccountId!.startsWith("pm_gcash_");
+    const payoutChanged =
+      !seller.paymongoSubAccountId ||
+      (!hasCustomPlatformSubAccount && seller.paymongoSubAccountId !== nextMockReference) ||
+      hasCustomPlatformSubAccount;
+
+    let subAccountId = hasCustomPlatformSubAccount
+      ? seller.paymongoSubAccountId
+      : nextMockReference;
+    let isPaymongoVerified = payoutChanged ? false : seller.isPaymongoVerified;
 
     // Attempt to register with PayMongo Platforms Accounts API if configured and not yet provisioned
-    if (!subAccountId && isPayMongoConfigured()) {
+    if (!hasCustomPlatformSubAccount && isPayMongoConfigured()) {
       try {
         const response = await paymongoClient.post<{
           data: { id: string; attributes?: { status?: string } };
@@ -486,25 +498,40 @@ export class PayMongoService {
       }
     }
 
-    if (!subAccountId) {
-      subAccountId = `pm_gcash_${data.gcashNumber}`;
-    }
+    const updated = await prisma.$transaction(async (tx: any) => {
+      const saved = await tx.sellerProfile.update({
+        where: { id: seller.id },
+        data: {
+          paymongoSubAccountId: subAccountId,
+          isPaymongoVerified,
+        },
+        select: {
+          id: true,
+          userId: true,
+          sellerType: true,
+          paymongoSubAccountId: true,
+          isPaymongoVerified: true,
+          verificationStatus: true,
+          updatedAt: true,
+        },
+      });
 
-    const updated = await prisma.sellerProfile.update({
-      where: { id: seller.id },
-      data: {
-        paymongoSubAccountId: subAccountId,
-        isPaymongoVerified,
-      },
-      select: {
-        id: true,
-        userId: true,
-        sellerType: true,
-        paymongoSubAccountId: true,
-        isPaymongoVerified: true,
-        verificationStatus: true,
-        updatedAt: true,
-      },
+      if (seller.isPaymongoVerified && !saved.isPaymongoVerified) {
+        await logAudit(tx, {
+          actorId: userId,
+          subsystem: "ADMIN",
+          action: AUDIT_ACTIONS.PAYMONGO_REVERIFICATION_REQUIRED,
+          targetId: seller.id,
+          details: {
+            targetType: "SELLER_PROFILE",
+            ownerUserId: userId,
+            previousSubAccountId: seller.paymongoSubAccountId,
+            newSubAccountId: saved.paymongoSubAccountId,
+          },
+        });
+      }
+
+      return saved;
     });
 
     return {

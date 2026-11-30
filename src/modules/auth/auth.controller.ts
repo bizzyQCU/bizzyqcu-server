@@ -369,7 +369,9 @@ export class AuthController {
 
         res.status(200).json({
             success: true,
-            message: "Email updated successfully.",
+            message: result.requiresAdminVerification
+                ? "Email updated and submitted for administrator verification."
+                : "Email updated successfully.",
             data: result,
         });
     });

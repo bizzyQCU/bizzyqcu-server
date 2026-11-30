@@ -41,7 +41,7 @@ export class MarketplaceService {
     const store = await prisma.store.findFirst({
       where: {
         id: data.storeId,
-        sellerProfile: { userId },
+        sellerProfile: { userId, verificationStatus: "VERIFIED" },
         approvalStatus: "VERIFIED",
       },
       select: { id: true },
@@ -82,8 +82,14 @@ export class MarketplaceService {
             slug: true,
             pickupLocation: true,
             isOpen: true,
+            approvalStatus: true,
             sellerProfile: {
-              select: { sellerType: true, isPaymongoVerified: true },
+              select: {
+                sellerType: true,
+                verificationStatus: true,
+                isPaymongoVerified: true,
+                user: { select: { isBanned: true } },
+              },
             },
           },
         },
@@ -92,13 +98,24 @@ export class MarketplaceService {
 
     if (
       !product ||
+      product.deletedAt !== null ||
       product.approvalStatus !== "VERIFIED" ||
-      !product.isAvailable
+      !product.isAvailable ||
+      product.store.approvalStatus !== "VERIFIED" ||
+      product.store.sellerProfile?.verificationStatus !== "VERIFIED" ||
+      product.store.sellerProfile?.user?.isBanned
     ) {
       throw new AppError("Product not found or currently unavailable.", 404);
     }
 
-    return product;
+    const { user: _owner, ...safeSellerProfile } = product.store.sellerProfile;
+    return {
+      ...product,
+      store: {
+        ...product.store,
+        sellerProfile: safeSellerProfile,
+      },
+    };
   }
 
   // Seller: Retrieve all products belonging to the seller's store (with pagination and status filters)
@@ -117,6 +134,7 @@ export class MarketplaceService {
 
     const where: Prisma.ProductWhereInput = {
       storeId: store.id,
+      deletedAt: null,
       ...(query.approvalStatus ? { approvalStatus: query.approvalStatus } : {}),
     };
 
@@ -151,6 +169,7 @@ export class MarketplaceService {
     const product = await prisma.product.findFirst({
       where: {
         id: productId,
+        deletedAt: null,
         store: { sellerProfile: { userId } },
       },
       include: {
@@ -190,7 +209,8 @@ export class MarketplaceService {
     const product = await prisma.product.findFirst({
       where: {
         id: productId,
-        store: { sellerProfile: { userId } },
+        deletedAt: null,
+        store: { sellerProfile: { userId, verificationStatus: "VERIFIED" } },
       },
       select: { id: true },
     });
@@ -219,6 +239,7 @@ export class MarketplaceService {
     const product = await prisma.product.findFirst({
       where: {
         id: productId,
+        deletedAt: null,
         store: { sellerProfile: { userId } },
       },
       select: {

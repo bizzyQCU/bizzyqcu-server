@@ -13,7 +13,7 @@ import {
   sellerProductsQuerySchema,
 } from "./marketplace.validation";
 import { requireAuth } from "../../middlewares/auth.middleware";
-import { isSeller, isVerified } from "../../middlewares/rbac.middleware";
+import { isSeller, isVerified, notRestricted } from "../../middlewares/rbac.middleware";
 import catalogRoutes from "./catalog.routes";
 import categoryRoutes from "./category.routes";
 
@@ -21,6 +21,7 @@ const router = Router();
 
 // Verified seller access
 const sellerAccess = [requireAuth, isSeller, isVerified];
+const unrestrictedSellerAccess = [requireAuth, isSeller, isVerified, notRestricted];
 
 // ==========================================
 // STORE REGISTRATION AND PROFILE MANAGEMENT
@@ -29,7 +30,7 @@ const sellerAccess = [requireAuth, isSeller, isVerified];
 // Register a store
 router.post(
   "/stores",
-  ...sellerAccess,
+  ...unrestrictedSellerAccess,
   validate(createStoreSchema),
   StoreController.createStore
 );
@@ -44,7 +45,7 @@ router.get(
 // Update the authenticated seller's store
 router.patch(
   "/stores/me",
-  ...sellerAccess,
+  ...unrestrictedSellerAccess,
   validate(updateStoreSchema),
   StoreController.updateMyStore
 );
@@ -98,7 +99,7 @@ router.get(
 // Seller: Create a product listing
 router.post(
   "/products",
-  ...sellerAccess,
+  ...unrestrictedSellerAccess,
   validate(createProductSchema),
   MarketplaceController.createProduct
 );
@@ -106,7 +107,7 @@ router.post(
 // Seller: Update product
 router.patch(
   "/products/:id",
-  ...sellerAccess,
+  ...unrestrictedSellerAccess,
   validate(updateProductSchema),
   MarketplaceController.updateProduct
 );

@@ -110,6 +110,24 @@ model User {
   verifiedByAdminId   String?
   verifiedAt          DateTime?
 
+  // Moderation & Session Controls (Admin only)
+  isBanned            Boolean            @default(false)
+  banReason           String?
+  bannedAt            DateTime?
+  bannedByAdminId     String?
+  isRestricted        Boolean            @default(false)
+  restrictionReason   String?
+  restrictedAt        DateTime?
+  restrictedUntil     DateTime?
+  restrictedByAdminId String?
+  isMuted             Boolean            @default(false)
+  muteReason          String?
+  mutedAt             DateTime?
+  mutedUntil          DateTime?
+  mutedByAdminId      String?
+  tokenVersion        Int                @default(0)
+  lastKickedAt        DateTime?
+
   // Fallback Auth (For devices without passkey support)
   passwordHash        String?
   otpCode             String?
@@ -227,12 +245,17 @@ model Product {
   // Subject to Administrator Approval before going live
   approvalStatus      VerificationStatus @default(PENDING)
   rejectionReason     String?
+  deletedAt           DateTime?
+  deletedByAdminId    String?
+  deletionReason      String?
 
   createdAt           DateTime           @default(now())
   updatedAt           DateTime           @updatedAt
 
   cartItems           CartItem[]
   orderItems          OrderItem[]
+
+  @@index([deletedAt, approvalStatus])
 }
 
 // ============================================================================

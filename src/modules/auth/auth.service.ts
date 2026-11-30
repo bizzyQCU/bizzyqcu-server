@@ -24,7 +24,16 @@ import {
 } from "../../utils/otp";
 
 import { sendOtpEmail } from "../../utils/email";
+import { AUDIT_ACTIONS, logAudit } from "../../utils/audit";
 import { isDevTestAccountDirectLoginEnabled } from "../../config/test-accounts";
+import {
+    USER_MODERATION_SELECT,
+    buildModerationSnapshot,
+    formatBanMessage,
+    formatRestrictionMessage,
+    isEffectivelyRestricted,
+    type UserModerationFields,
+} from "../../utils/moderation";
 
 // Dummy bcrypt hash to neutralize user enumeration timing attacks
 const DUMMY_HASH = "$2a$12$e8uq0e1gYq03e.sT2c7GPe7wBskrJ9rMh7g8tE0o8J7H7B.d4B8eq";
@@ -250,11 +259,30 @@ export class AuthService {
         return await prisma.$transaction(async (tx) => {
             const user = await tx.user.findUnique({
                 where: { id: userId },
-                select: { id: true, memberType: true, role: true },
+                select: {
+                    id: true,
+                    memberType: true,
+                    role: true,
+                    ...USER_MODERATION_SELECT,
+                },
             });
 
             if (!user) {
                 throw new AppError("User account not found.", 404);
+            }
+
+            if (user.isBanned) {
+                throw new AppError(formatBanMessage(user.banReason), 403);
+            }
+
+            if (isEffectivelyRestricted(user)) {
+                throw new AppError(
+                    formatRestrictionMessage(
+                        user.restrictionReason,
+                        user.restrictedUntil
+                    ),
+                    403
+                );
             }
 
             if (user.role === UserRole.ADMIN) {
@@ -339,6 +367,7 @@ export class AuthService {
                         updatedAt: true,
                     },
                 },
+                ...USER_MODERATION_SELECT,
                 _count: {
                     select: { passkeys: true },
                 },
@@ -350,10 +379,12 @@ export class AuthService {
         }
 
         const canAccessMarketplace =
-            user.verificationStatus === VerificationStatus.VERIFIED;
+            user.verificationStatus === VerificationStatus.VERIFIED && !user.isBanned;
         const canSell =
             user.role === UserRole.SELLER &&
-            user.sellerProfile?.verificationStatus === VerificationStatus.VERIFIED;
+            user.sellerProfile?.verificationStatus === VerificationStatus.VERIFIED &&
+            !user.isBanned &&
+            !isEffectivelyRestricted(user);
 
         return {
             userId: user.id,
@@ -370,6 +401,7 @@ export class AuthService {
             registeredDeviceCount: user._count.passkeys,
             canAccessMarketplace,
             canSell,
+            ...buildModerationSnapshot(user),
         };
     }
 
@@ -451,22 +483,25 @@ export class AuthService {
     // PASSWORD LOGIN - REQUEST OTP (Vizconde)
     // ==========================================
 
-    private static buildAuthSession(user: {
-        id: string;
-        qcuIdNumber: string;
-        fullName: string;
-        email: string;
-        role: UserRole;
-        verificationStatus: VerificationStatus;
-        hasSellerProfile?: boolean;
-        sellerProfile?: {
+    private static buildAuthSession(
+        user: UserModerationFields & {
             id: string;
-            sellerType: SellerType;
+            qcuIdNumber: string;
+            fullName: string;
+            email: string;
+            role: UserRole;
             verificationStatus: VerificationStatus;
-            isPaymongoVerified?: boolean;
-        } | null;
-    }) {
-        const accessToken = generateAccessToken(user.id);
+            tokenVersion?: number;
+            hasSellerProfile?: boolean;
+            sellerProfile?: {
+                id: string;
+                sellerType: SellerType;
+                verificationStatus: VerificationStatus;
+                isPaymongoVerified?: boolean;
+            } | null;
+        }
+    ) {
+        const accessToken = generateAccessToken(user.id, user.tokenVersion ?? 0);
         const hasSellerProfile =
             typeof user.hasSellerProfile === "boolean"
                 ? user.hasSellerProfile
@@ -488,6 +523,7 @@ export class AuthService {
                 sellerType: user.sellerProfile?.sellerType ?? null,
                 sellerStatus: user.sellerProfile?.verificationStatus ?? null,
                 sellerProfile: user.sellerProfile ?? null,
+                ...buildModerationSnapshot(user),
             },
         };
     }
@@ -510,6 +546,7 @@ export class AuthService {
                 verificationStatus: true,
                 passwordHash: true,
                 otpCode: true,
+                ...USER_MODERATION_SELECT,
                 sellerProfile: {
                     select: {
                         id: true,
@@ -540,6 +577,10 @@ export class AuthService {
                 "Invalid QCU ID or password.",
                 401
             );
+        }
+
+        if (user.isBanned) {
+            throw new AppError(formatBanMessage(user.banReason), 403);
         }
 
         if (data.portal === "seller" && user.role === UserRole.BUYER && !user.sellerProfile) {
@@ -634,6 +675,7 @@ export class AuthService {
                 verificationStatus: true,
                 otpCode: true,
                 otpExpiresAt: true,
+                ...USER_MODERATION_SELECT,
                 sellerProfile: {
                     select: {
                         id: true,
@@ -654,6 +696,10 @@ export class AuthService {
                 "Invalid or expired verification code.",
                 401
             );
+        }
+
+        if (user.isBanned) {
+            throw new AppError(formatBanMessage(user.banReason), 403);
         }
 
         const now = new Date();
@@ -728,6 +774,7 @@ export class AuthService {
                 memberType: true,
                 role: true,
                 verificationStatus: true,
+                ...USER_MODERATION_SELECT,
                 sellerProfile: true,
                 passkeys: {
                     select: {
@@ -745,7 +792,11 @@ export class AuthService {
             throw new AppError("User not found.", 404);
         }
 
-        return user;
+        const { tokenVersion: _tv, ...rest } = user;
+        return {
+            ...rest,
+            ...buildModerationSnapshot(user),
+        };
     }
 
     // ==========================================
@@ -793,6 +844,22 @@ export class AuthService {
     static async updateEmail(userId: string, email: string) {
         const normalizedEmail = email.trim().toLowerCase();
 
+        const user = await prisma.user.findUnique({
+            where: { id: userId },
+            select: {
+                id: true,
+                email: true,
+                role: true,
+                sellerProfile: {
+                    select: { id: true, verificationStatus: true },
+                },
+            },
+        });
+
+        if (!user) {
+            throw new AppError("User account not found.", 404);
+        }
+
         const existing = await prisma.user.findFirst({
             where: {
                 email: { equals: normalizedEmail, mode: "insensitive" },
@@ -805,16 +872,57 @@ export class AuthService {
             throw new AppError("Email is already taken.", 409);
         }
 
-        const updated = await prisma.user.update({
-            where: { id: userId },
-            data: { email: normalizedEmail },
-            select: {
-                id: true,
-                email: true,
-                fullName: true,
-            },
+        const emailChanged = normalizedEmail !== user.email.toLowerCase();
+        const isSellerAccount =
+            user.role !== UserRole.ADMIN &&
+            (user.role === UserRole.SELLER || Boolean(user.sellerProfile));
+        const shouldReverifySeller =
+            emailChanged && isSellerAccount && Boolean(user.sellerProfile);
+
+        const updated = await prisma.$transaction(async (tx: any) => {
+            const updatedUser = await tx.user.update({
+                where: { id: userId },
+                data: {
+                    email: normalizedEmail,
+                    ...(emailChanged ? { lastEmailChange: new Date() } : {}),
+                },
+                select: {
+                    id: true,
+                    email: true,
+                    fullName: true,
+                },
+            });
+
+            if (shouldReverifySeller && user.sellerProfile) {
+                await tx.sellerProfile.update({
+                    where: { id: user.sellerProfile.id },
+                    data: {
+                        verificationStatus: VerificationStatus.PENDING,
+                        rejectionReason: null,
+                    },
+                });
+
+                await logAudit(tx, {
+                    actorId: userId,
+                    subsystem: "AUTH",
+                    action: AUDIT_ACTIONS.SELLER_REVERIFICATION_REQUIRED,
+                    targetId: user.sellerProfile.id,
+                    details: {
+                        targetType: "SELLER_PROFILE",
+                        ownerUserId: userId,
+                        changedFields: ["email"],
+                        previousStatus: user.sellerProfile.verificationStatus,
+                        newStatus: VerificationStatus.PENDING,
+                    },
+                });
+            }
+
+            return updatedUser;
         });
 
-        return updated;
+        return {
+            ...updated,
+            requiresAdminVerification: shouldReverifySeller,
+        };
     }
 }

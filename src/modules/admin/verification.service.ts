@@ -120,21 +120,32 @@ export class VerificationService {
               paymongoSubAccountId: true,
               isPaymongoVerified: true,
               createdAt: true,
+              updatedAt: true,
               user: {
                 select: {
                   id: true,
                   qcuIdNumber: true,
                   fullName: true,
                   email: true,
+                  contactNumber: true,
                   memberType: true,
                   verificationStatus: true,
                   qcuIdPhotoUrl: true,
                   liveSelfieUrl: true,
                 },
               },
-              store: { select: { id: true, name: true, slug: true, approvalStatus: true } },
+              store: {
+                select: {
+                  id: true,
+                  name: true,
+                  slug: true,
+                  pickupLocation: true,
+                  contactNumber: true,
+                  approvalStatus: true,
+                },
+              },
             },
-            orderBy: { createdAt: "asc" },
+            orderBy: { updatedAt: "asc" },
             skip,
             take,
           }),
@@ -168,8 +179,10 @@ export class VerificationService {
               logoUrl: true,
               bannerUrl: true,
               pickupLocation: true,
+              contactNumber: true,
               approvalStatus: true,
               createdAt: true,
+              updatedAt: true,
               sellerProfile: {
                 select: {
                   id: true,
@@ -181,12 +194,13 @@ export class VerificationService {
                       qcuIdNumber: true,
                       fullName: true,
                       email: true,
+                      contactNumber: true,
                     },
                   },
                 },
               },
             },
-            orderBy: { createdAt: "asc" },
+            orderBy: { updatedAt: "asc" },
             skip,
             take,
           }),
@@ -198,6 +212,7 @@ export class VerificationService {
       case "product": {
         const where: Prisma.ProductWhereInput = {
           approvalStatus: "PENDING",
+          deletedAt: null,
           ...(search
             ? {
                 OR: [
@@ -589,6 +604,7 @@ export class VerificationService {
         id: true,
         name: true,
         approvalStatus: true,
+        deletedAt: true,
         store: {
           select: {
             id: true,
@@ -599,7 +615,7 @@ export class VerificationService {
         },
       },
     });
-    if (!product) throw new AppError("Product not found.", 404);
+    if (!product || product.deletedAt) throw new AppError("Product not found.", 404);
     this.assertNotSelf(product.store.sellerProfile.userId, input.adminId, "product");
     this.assertPending(product.approvalStatus, "Product");
 

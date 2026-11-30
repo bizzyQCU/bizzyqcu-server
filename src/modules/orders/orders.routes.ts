@@ -11,7 +11,13 @@ import {
   paymongoOnboardSchema,
 } from "./orders.validation";
 import { requireAuth } from "../../middlewares/auth.middleware";
-import { canPurchase, isSeller, isVerified } from "../../middlewares/rbac.middleware";
+import {
+  canPurchase,
+  isSeller,
+  isVerified,
+  notMuted,
+  notRestricted,
+} from "../../middlewares/rbac.middleware";
 
 const router = Router();
 
@@ -25,11 +31,12 @@ router.get("/seller", isSeller, OrdersController.getSellerOrders);
 // 2. Pickup & Campus Delivery Options
 router.get("/pickup-locations", OrdersController.getPickupLocations);
 
-// 3. Checkout (Requires verified account)
+// 3. Checkout (Requires verified, unrestricted account)
 router.post(
   "/",
   canPurchase,
   isVerified,
+  notRestricted,
   validate(createOrderSchema),
   OrdersController.createOrder
 );
@@ -62,6 +69,7 @@ router.get(
 
 router.post(
   "/:id/messages",
+  notMuted,
   validate(createOrderMessageSchema),
   OrdersController.createOrderMessage
 );

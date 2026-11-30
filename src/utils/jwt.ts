@@ -1,4 +1,4 @@
-﻿
+
 import jwt, { type SignOptions } from "jsonwebtoken";
 import { env } from "../config/env";
 
@@ -8,11 +8,11 @@ import { env } from "../config/env";
  * Token expiration: 1 hour.
  */
 
-export const generateAccessToken = (userId: string): string => {
+export const generateAccessToken = (userId: string, tokenVersion: number = 0): string => {
     const options: SignOptions = {
         subject: userId,
         expiresIn: "1h",
     };
 
-    return jwt.sign({}, env.JWT_SECRET, options);
+    return jwt.sign({ tv: tokenVersion }, env.JWT_SECRET, options);
 };
