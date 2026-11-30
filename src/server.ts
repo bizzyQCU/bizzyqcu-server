@@ -18,6 +18,7 @@ import uploadRoutes from "./modules/upload/upload.routes";
 import organizationRoutes from "./modules/organization/organization.routes";
 import refundRoutes from "./modules/refunds/refunds.routes";
 import notificationRoutes from "./modules/notifications/notifications.routes";
+import reviewRoutes from "./modules/reviews/reviews.routes";
 import { OrdersService } from "./modules/orders/orders.service";
 
 const app = express();
@@ -59,6 +60,7 @@ app.use("/api/v1/upload", uploadRoutes);
 app.use("/api/v1/organization", organizationRoutes);
 app.use("/api/v1/refunds", refundRoutes);
 app.use("/api/v1/notifications", notificationRoutes);
+app.use("/api/v1/reviews", reviewRoutes);
 
 app.use(errorHandler);
 

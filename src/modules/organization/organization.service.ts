@@ -242,9 +242,8 @@ export class OrganizationService {
     const requiresSellerReverification =
       isSellerAccount &&
       Boolean(user.sellerProfile) &&
-      (accountChangedFields.length > 0 ||
-        (user.sellerProfile!.verificationStatus === "REJECTED" &&
-          storeChangedFields.length > 0));
+      user.sellerProfile!.verificationStatus === "REJECTED" &&
+      storeChangedFields.length > 0;
     const requiresStoreReverification =
       Boolean(store) && storeChangedFields.length > 0;
 
@@ -290,6 +289,19 @@ export class OrganizationService {
             where: { id: userId },
             data: updateUserData,
           });
+
+          if (accountChangedFields.length > 0) {
+            await logAudit(tx, {
+              actorId: userId,
+              subsystem: "AUTH",
+              action: "USER_PROFILE_UPDATED",
+              targetId: userId,
+              details: {
+                targetType: "USER",
+                changedFields: accountChangedFields,
+              },
+            });
+          }
         }
 
         if (requiresSellerReverification && user.sellerProfile) {

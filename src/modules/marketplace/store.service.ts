@@ -1,5 +1,6 @@
 import { prisma, Prisma, SellerType } from "../../config/db";
 import { AppError } from "../../utils/AppError";
+import { ReviewsService } from "../reviews/reviews.service";
 import { AUDIT_ACTIONS, logAudit } from "../../utils/audit";
 
 export type PublicStoresQuery = {
@@ -149,6 +150,7 @@ export class StoreService {
           select: {
             id: true,
             name: true,
+            description: true,
             price: true,
             stockQuantity: true,
             imageUrls: true,
@@ -167,8 +169,23 @@ export class StoreService {
       throw new AppError("Store not found or not yet approved.", 404);
     }
 
+    const [storeStatsMap, productStatsMap] = await Promise.all([
+      ReviewsService.getStoreRatingStats([store.id]),
+      ReviewsService.getProductRatingStats(store.products.map((p) => p.id)),
+    ]);
+    const storeStats = storeStatsMap.get(store.id) ?? { averageRating: 0, reviewCount: 0 };
+
     const { user: _owner, ...safeSellerProfile } = store.sellerProfile;
-    return { ...store, sellerProfile: safeSellerProfile };
+    return {
+      ...store,
+      rating: storeStats.averageRating,
+      reviewCount: storeStats.reviewCount,
+      products: store.products.map((p) => {
+        const ps = productStatsMap.get(p.id) ?? { averageRating: 0, reviewCount: 0 };
+        return { ...p, averageRating: ps.averageRating, reviewCount: ps.reviewCount };
+      }),
+      sellerProfile: safeSellerProfile,
+    };
   }
 
   // Retrieve public store profile by slug
@@ -193,6 +210,7 @@ export class StoreService {
           select: {
             id: true,
             name: true,
+            description: true,
             price: true,
             stockQuantity: true,
             imageUrls: true,
@@ -211,8 +229,23 @@ export class StoreService {
       throw new AppError("Store not found or not yet approved.", 404);
     }
 
+    const [storeStatsMap, productStatsMap] = await Promise.all([
+      ReviewsService.getStoreRatingStats([store.id]),
+      ReviewsService.getProductRatingStats(store.products.map((p) => p.id)),
+    ]);
+    const storeStats = storeStatsMap.get(store.id) ?? { averageRating: 0, reviewCount: 0 };
+
     const { user: _owner, ...safeSellerProfile } = store.sellerProfile;
-    return { ...store, sellerProfile: safeSellerProfile };
+    return {
+      ...store,
+      rating: storeStats.averageRating,
+      reviewCount: storeStats.reviewCount,
+      products: store.products.map((p) => {
+        const ps = productStatsMap.get(p.id) ?? { averageRating: 0, reviewCount: 0 };
+        return { ...p, averageRating: ps.averageRating, reviewCount: ps.reviewCount };
+      }),
+      sellerProfile: safeSellerProfile,
+    };
   }
 
   // Public: List verified stores with pagination and filtering
@@ -292,6 +325,8 @@ export class StoreService {
       prisma.store.count({ where }),
     ]);
 
+    const storeStatsMap = await ReviewsService.getStoreRatingStats(stores.map((s) => s.id));
+
     const items = stores.map((store) => {
       const prices = store.products
         .map((p) => Number(p.price))
@@ -299,6 +334,7 @@ export class StoreService {
       const categories = Array.from(
         new Set(store.products.map((p) => p.category?.name).filter(Boolean))
       );
+      const stats = storeStatsMap.get(store.id) ?? { averageRating: 0, reviewCount: 0 };
 
       return {
         id: store.id,
@@ -314,6 +350,8 @@ export class StoreService {
         productCount: store.products.length,
         minPrice: prices.length > 0 ? Math.min(...prices) : 0,
         categories,
+        rating: stats.averageRating,
+        reviewCount: stats.reviewCount,
       };
     });
 

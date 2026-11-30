@@ -153,6 +153,7 @@ model User {
   auditLogs           AuditLog[]
   refundRequests      RefundRequest[]    @relation("BuyerRefunds")
   notifications       Notification[]
+  productReviews      ProductReview[]    @relation("BuyerProductReviews")
 }
 
 model PasskeyCredential {
@@ -221,6 +222,7 @@ model Store {
   products            Product[]
   orders              Order[]
   refundRequests      RefundRequest[]
+  productReviews      ProductReview[]
 }
 
 model Category {
@@ -256,6 +258,7 @@ model Product {
 
   cartItems           CartItem[]
   orderItems          OrderItem[]
+  reviews             ProductReview[]
 
   @@index([deletedAt, approvalStatus])
 }
@@ -328,6 +331,7 @@ model Order {
   statusHistory       OrderStatusHistory[]
   refundRequests      RefundRequest[]
   notifications       Notification[]
+  reviews             ProductReview[]
 
   @@unique([idempotencyKey, storeId])
   @@index([buyerId, idempotencyKey])
@@ -344,7 +348,33 @@ model OrderItem {
   productNameSnapshot String   // Snapshot in case seller renames product later
   unitPriceSnapshot   Decimal  @db.Decimal(10, 2)
   quantity            Int
-  subtotal            Decimal  @db.Decimal(10, 2)
+  subtotal            Decimal        @db.Decimal(10, 2)
+  review              ProductReview?
+}
+
+model ProductReview {
+  id          String    @id @default(uuid())
+  productId   String
+  product     Product   @relation(fields: [productId], references: [id], onDelete: Cascade)
+  storeId     String
+  store       Store     @relation(fields: [storeId], references: [id], onDelete: Cascade)
+  orderId     String
+  order       Order     @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  orderItemId String    @unique
+  orderItem   OrderItem @relation(fields: [orderItemId], references: [id], onDelete: Cascade)
+  buyerId     String
+  buyer       User      @relation("BuyerProductReviews", fields: [buyerId], references: [id], onDelete: Cascade)
+
+  rating      Int
+  comment     String?
+
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+
+  @@index([productId, createdAt])
+  @@index([storeId, createdAt])
+  @@index([buyerId])
+  @@index([orderId])
 }
 
 model PaymentTransaction {
@@ -431,39 +461,37 @@ model Notification {
 }
 
 model OrderMessage {
-  id                  String   @id @default(uuid())
+  id                  String       @id @default(uuid())
   orderId             String?
-  order               Order?   @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  order               Order?       @relation(fields: [orderId], references: [id], onDelete: SetNull)
   conversationId      String
   conversation        Conversation @relation(fields: [conversationId], references: [id], onDelete: Cascade)
   senderId            String
-  sender              User     @relation(fields: [senderId], references: [id])
+  sender              User         @relation(fields: [senderId], references: [id])
   message             String
-  createdAt           DateTime @default(now())
+  createdAt           DateTime     @default(now())
 
   @@index([conversationId, createdAt])
   @@index([orderId, createdAt])
 }
 
-// A permanent conversation for a buyer and seller, shared across all transactions.
 model Conversation {
-  id          String         @id @default(uuid())
+  id          String               @id @default(uuid())
   buyerId     String
-  buyer       User           @relation("BuyerConversations", fields: [buyerId], references: [id], onDelete: Cascade)
+  buyer       User                 @relation("BuyerConversations", fields: [buyerId], references: [id], onDelete: Cascade)
   sellerId    String
-  seller      User           @relation("SellerConversations", fields: [sellerId], references: [id], onDelete: Cascade)
+  seller      User                 @relation("SellerConversations", fields: [sellerId], references: [id], onDelete: Cascade)
   orders      Order[]
   tickets     ConversationTicket[]
   messages    OrderMessage[]
-  createdAt   DateTime       @default(now())
-  updatedAt   DateTime       @updatedAt
+  createdAt   DateTime             @default(now())
+  updatedAt   DateTime             @updatedAt
 
   @@unique([buyerId, sellerId])
   @@index([sellerId, updatedAt])
   @@index([buyerId, updatedAt])
 }
 
-// One durable ticket for each order transaction. Lifecycle and history remain on Order.
 model ConversationTicket {
   id             String       @id @default(uuid())
   conversationId String

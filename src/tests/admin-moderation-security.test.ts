@@ -550,32 +550,32 @@ async function run() {
         assert.strictEqual(approveStoreRes.status, 200);
         assert.strictEqual(approveStoreRes.json.data.approvalStatus, "VERIFIED");
 
-        // 8c. Modifying seller contact number via /organization/profile resets sellerProfile to PENDING
+        // 8c. Modifying seller contact number via /organization/profile preserves sellerProfile VERIFIED status
         const contactEditRes = await request("/organization/profile", {
           method: "PUT",
           token: freshSellerForEdit.token,
           body: { field: "contact", value: "09181112233" },
         });
         assert.strictEqual(contactEditRes.status, 200);
-        assert.strictEqual(contactEditRes.json.data.requiresAdminVerification, true);
-        assert.strictEqual(contactEditRes.json.data.sellerVerificationStatus, "PENDING");
+        assert.strictEqual(contactEditRes.json.data.requiresAdminVerification, false);
+        assert.strictEqual(contactEditRes.json.data.sellerVerificationStatus, "VERIFIED");
 
-        const pendingSellersQueue = await request("/admin/verifications?type=seller", {
-          token: adminSession.token,
+        // Cooldown is still enforced on immediate subsequent contact change
+        const contactCooldownRes = await request("/organization/profile", {
+          method: "PUT",
+          token: freshSellerForEdit.token,
+          body: { field: "contact", value: "09189998877" },
         });
-        assert.ok(
-          pendingSellersQueue.json.items.some((s: any) => s.id === sellerProfileId),
-          "Seller with modified contact appears in Admin Seller Endorsements queue"
-        );
+        assert.strictEqual(contactCooldownRes.status, 403);
 
-        const publicWhileSellerPending = await request(`/marketplace/stores/${storeId}`);
+        const publicAfterContactEdit = await request(`/marketplace/stores/${storeId}`);
         assert.strictEqual(
-          publicWhileSellerPending.status,
-          404,
-          "Store is hidden from buyers while seller verification is PENDING"
+          publicAfterContactEdit.status,
+          200,
+          "Store remains visible to buyers after seller contact edit"
         );
 
-        // 8d. Modifying seller email via /auth/email also keeps/sets seller verification PENDING
+        // 8d. Modifying seller email via /auth/email also preserves seller verification VERIFIED status
         const tempEmail = `seller-reverify-${Date.now()}@qcu.edu.ph`;
         const emailEditRes = await request("/auth/email", {
           method: "PATCH",
@@ -583,20 +583,11 @@ async function run() {
           body: { email: tempEmail },
         });
         assert.strictEqual(emailEditRes.status, 200);
-        assert.strictEqual(emailEditRes.json.data.requiresAdminVerification, true);
+        assert.strictEqual(emailEditRes.json.data.requiresAdminVerification, false);
 
-        // Admin re-verifies seller -> restores VERIFIED access
-        const approveSellerRes = await request(`/admin/verifications/sellers/${sellerProfileId}`, {
-          method: "PATCH",
-          token: adminSession.token,
-          body: { status: "VERIFIED" },
-        });
-        assert.strictEqual(approveSellerRes.status, 200);
-        assert.strictEqual(approveSellerRes.json.data.verificationStatus, "VERIFIED");
-
-        const publicAfterReverify = await request(`/marketplace/stores/${storeId}`);
-        assert.strictEqual(publicAfterReverify.status, 200, "Store visible again after admin verification");
-        console.log("✓ 8. Seller account & store modifications require admin verification cleanly");
+        const publicAfterEmailEdit = await request(`/marketplace/stores/${storeId}`);
+        assert.strictEqual(publicAfterEmailEdit.status, 200, "Store remains visible after seller email edit");
+        console.log("✓ 8. Seller store modifications require verification while email/contact edits preserve VERIFIED status");
       } finally {
         await prisma.user.update({
           where: { id: sellerSession.user.id },

@@ -295,6 +295,16 @@ export class OrdersService {
             approvedAmount: true,
           },
         },
+        reviews: {
+          select: {
+            id: true,
+            productId: true,
+            orderItemId: true,
+            rating: true,
+            comment: true,
+            createdAt: true,
+          },
+        },
         _count: { select: { messages: true } },
       },
       orderBy: args.orderBy,
@@ -411,6 +421,16 @@ export class OrdersService {
         },
         statusHistory: { orderBy: { createdAt: "asc" } },
         refundRequests: { orderBy: { createdAt: "desc" } },
+        reviews: {
+          select: {
+            id: true,
+            productId: true,
+            orderItemId: true,
+            rating: true,
+            comment: true,
+            createdAt: true,
+          },
+        },
         messages: {
           include: {
             sender: {
@@ -520,19 +540,33 @@ export class OrdersService {
     }
 
     const order = await this.assertCanAccessOrder(orderId, actor);
-
     const sellerUserId = order.store.sellerProfile?.userId;
-    if (!sellerUserId) throw new AppError("Seller account not found.", 404);
-    const conversation = await prisma.conversation.upsert({
-      where: { buyerId_sellerId: { buyerId: order.buyerId, sellerId: sellerUserId } },
-      create: { buyerId: order.buyerId, sellerId: sellerUserId },
-      update: {},
-    });
+
+    let conversationId = order.conversationId;
+    if (!conversationId) {
+      if (!sellerUserId) {
+        throw new AppError("Seller account not found.", 404);
+      }
+      const conversation = await prisma.conversation.upsert({
+        where: {
+          buyerId_sellerId: {
+            buyerId: order.buyerId,
+            sellerId: sellerUserId,
+          },
+        },
+        create: {
+          buyerId: order.buyerId,
+          sellerId: sellerUserId,
+        },
+        update: {},
+      });
+      conversationId = conversation.id;
+    }
 
     const created = await prisma.orderMessage.create({
       data: {
         orderId,
-        conversationId: conversation.id,
+        conversationId,
         senderId,
         message: messageText,
       },
@@ -545,6 +579,11 @@ export class OrdersService {
           },
         },
       },
+    });
+
+    await prisma.conversation.update({
+      where: { id: conversationId },
+      data: { updatedAt: created.createdAt },
     });
 
     const recipientId =
@@ -808,11 +847,23 @@ export class OrdersService {
       for (const [storeId, items] of byStore) {
         const store = items[0].product.store;
         const sellerId = store.sellerProfile?.userId;
-        if (!sellerId) throw new AppError("Seller account not found.", 404);
+        if (!sellerId) {
+          throw new AppError("Seller account not found.", 404);
+        }
         const conversation = await tx.conversation.upsert({
-          where: { buyerId_sellerId: { buyerId: data.buyerId, sellerId } },
-          create: { buyerId: data.buyerId, sellerId },
-          update: { updatedAt: now },
+          where: {
+            buyerId_sellerId: {
+              buyerId: data.buyerId,
+              sellerId,
+            },
+          },
+          create: {
+            buyerId: data.buyerId,
+            sellerId,
+          },
+          update: {
+            updatedAt: now,
+          },
         });
         const lines = items.map(({ product, quantity }) => ({
           productId: product.id,
@@ -879,8 +930,12 @@ export class OrdersService {
           },
           include: orderDetails,
         });
+
         await tx.conversationTicket.create({
-          data: { conversationId: conversation.id, orderId: order.id },
+          data: {
+            conversationId: conversation.id,
+            orderId: order.id,
+          },
         });
 
         if (store.sellerProfile?.userId) {
@@ -1151,7 +1206,14 @@ export class OrdersService {
     } else if (isOrderBuyer) {
       effectiveRole = "BUYER";
       assertRoleCanSetStatus("BUYER", status);
-      if (
+      if (status === "COMPLETED") {
+        if (!["READY_FOR_PICKUP", "OUT_FOR_DELIVERY"].includes(order.orderStatus)) {
+          throw new AppError(
+            "You can only confirm receipt once your order is ready for pickup or out for delivery.",
+            403
+          );
+        }
+      } else if (
         status !== "CANCELLED" ||
         !["PENDING_PAYMENT", "PENDING_CONFIRMATION"].includes(order.orderStatus) ||
         order.payment?.status === "PAID"
@@ -1160,8 +1222,7 @@ export class OrdersService {
           "Buyers may only cancel their own unpaid orders awaiting payment or confirmation.",
           403
         );
-      }
-      if (hasPerishableOrderItems(order.items)) {
+      } else if (hasPerishableOrderItems(order.items)) {
         throw new AppError(PERISHABLE_NON_CANCELLABLE_MESSAGE, 403);
       }
     } else {
@@ -1233,7 +1294,12 @@ export class OrdersService {
       orderUpdateData.outForDeliveryAt = now;
     } else if (status === "COMPLETED") {
       orderUpdateData.completedAt = now;
-    } else if (status === "CANCELLED" || status === "REJECTED" || status === "EXPIRED") {
+    } else if (
+      status === "CANCELLED" ||
+      status === "REJECTED" ||
+      status === "EXPIRED" ||
+      status === "FAILED"
+    ) {
       orderUpdateData.cancelledAt = now;
       orderUpdateData.cancellationReason = trimmedReason || null;
       orderUpdateData.cancelledByRole = effectiveRole;
@@ -1251,39 +1317,62 @@ export class OrdersService {
       }
 
       let refundedOnCancel = false;
+      let autoRefundRequested = false;
       if (isCancelOrReject) {
         await InventoryService.restoreOrderStock(tx, orderId);
 
         if (order.payment?.status === "PAID") {
-          refundedOnCancel = true;
-          await tx.refundRequest.create({
-            data: {
-              orderId,
-              buyerId: order.buyerId,
-              storeId: order.storeId,
-              type: "FULL",
-              requestedAmount: order.payment.amount,
-              approvedAmount: order.payment.amount,
-              reasonCategory:
-                status === "REJECTED" ? "SELLER_REJECTED_ORDER" : "ORDER_CANCELLED",
-              description: trimmedReason,
-              evidenceUrls: [],
-              status: "PROCESSED",
-              restoreStock: true,
-              sellerNote: effectiveRole === "SELLER" ? trimmedReason : null,
-              adminNote: effectiveRole === "ADMIN" ? trimmedReason : null,
-              resolvedById: actor.id,
-              resolvedAt: now,
-            },
-          });
+          const isSellerPaidGcash =
+            effectiveRole === "SELLER" && order.payment.method === "GCASH_PAYMONGO";
+          if (isSellerPaidGcash) {
+            autoRefundRequested = true;
+            await tx.refundRequest.create({
+              data: {
+                orderId,
+                buyerId: order.buyerId,
+                storeId: order.storeId,
+                type: "FULL",
+                requestedAmount: order.payment.amount,
+                reasonCategory:
+                  status === "REJECTED" ? "SELLER_REJECTED_ORDER" : "ORDER_CANCELLED",
+                description: trimmedReason,
+                evidenceUrls: [],
+                status: "SELLER_APPROVED",
+                restoreStock: false,
+                sellerNote: trimmedReason,
+              },
+            });
+          } else {
+            refundedOnCancel = true;
+            await tx.refundRequest.create({
+              data: {
+                orderId,
+                buyerId: order.buyerId,
+                storeId: order.storeId,
+                type: "FULL",
+                requestedAmount: order.payment.amount,
+                approvedAmount: order.payment.amount,
+                reasonCategory:
+                  status === "REJECTED" ? "SELLER_REJECTED_ORDER" : "ORDER_CANCELLED",
+                description: trimmedReason,
+                evidenceUrls: [],
+                status: "PROCESSED",
+                restoreStock: true,
+                sellerNote: effectiveRole === "SELLER" ? trimmedReason : null,
+                adminNote: effectiveRole === "ADMIN" ? trimmedReason : null,
+                resolvedById: actor.id,
+                resolvedAt: now,
+              },
+            });
 
-          await tx.paymentTransaction.updateMany({
-            where: { orderId, status: "PAID" },
-            data: {
-              status: "REFUNDED",
-              refundedAmount: order.payment.amount,
-            },
-          });
+            await tx.paymentTransaction.updateMany({
+              where: { orderId, status: "PAID" },
+              data: {
+                status: "REFUNDED",
+                refundedAmount: order.payment.amount,
+              },
+            });
+          }
         } else if (order.payment?.status === "PENDING") {
           await tx.paymentTransaction.updateMany({
             where: { orderId, status: "PENDING" },
@@ -1337,7 +1426,7 @@ export class OrdersService {
                 : status === "CANCELLED"
                   ? "Order Cancelled"
                   : `Order ${status.replace(/_/g, " ")}`,
-            message: `Order #${order.orderNumber} from ${order.store.name} is now ${status.toLowerCase().replace(/_/g, " ")}.${trimmedReason ? ` Reason: ${trimmedReason}` : ""}${refundedOnCancel ? " A full refund record has been issued." : ""}`,
+            message: `Order #${order.orderNumber} from ${order.store.name} is now ${status.toLowerCase().replace(/_/g, " ")}.${trimmedReason ? ` Reason: ${trimmedReason}` : ""}${refundedOnCancel ? " A full refund record has been issued." : autoRefundRequested ? " An automatic refund request has been submitted for Admin GCash processing." : ""}`,
             link: `/orders/${order.id}`,
             orderId: order.id,
           },
@@ -1364,6 +1453,7 @@ export class OrdersService {
           actorRole: effectiveRole,
           reason: trimmedReason || null,
           refundedOnCancel,
+          autoRefundRequested,
         },
       });
 

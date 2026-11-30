@@ -14,7 +14,9 @@ async function main() {
   await prisma.orderMessage.deleteMany();
   await prisma.paymentTransaction.deleteMany();
   await prisma.orderItem.deleteMany();
+  await prisma.conversationTicket.deleteMany();
   await prisma.order.deleteMany();
+  await prisma.conversation.deleteMany();
   await prisma.cartItem.deleteMany();
   await prisma.cart.deleteMany();
   await prisma.product.deleteMany();
@@ -238,16 +240,31 @@ async function main() {
   });
 
   // 5. Orders & Transactions
+  const conversation = await prisma.conversation.create({
+    data: {
+      buyerId: buyerUser.id,
+      sellerId: sellerUser.id,
+    },
+  });
+
   const order1 = await prisma.order.create({
     data: {
       orderNumber: "BZQ-20261109-0001",
       buyerId: buyerUser.id,
       storeId: store.id,
+      conversationId: conversation.id,
       totalAmount: 450.0,
       paymentMethod: "CASH",
       orderStatus: "COMPLETED",
       deliveryMethod: "PICKUP",
       pickupInstructions: "Meet at Student Center by 1:30 PM",
+    },
+  });
+
+  await prisma.conversationTicket.create({
+    data: {
+      conversationId: conversation.id,
+      orderId: order1.id,
     },
   });
 
@@ -278,6 +295,7 @@ async function main() {
       orderNumber: "BZQ-20261109-0002",
       buyerId: buyerUser.id,
       storeId: store.id,
+      conversationId: conversation.id,
       totalAmount: 570.0,
       paymentMethod: "GCASH_PAYMONGO",
       orderStatus: "PREPARING",
@@ -285,6 +303,13 @@ async function main() {
       campusBuilding: "Academic Building 1 (Belmonte)",
       campusRoomNumber: "Room 402",
       deliveryNotes: "Please leave with Class President if class is ongoing",
+    },
+  });
+
+  await prisma.conversationTicket.create({
+    data: {
+      conversationId: conversation.id,
+      orderId: order2.id,
     },
   });
 
@@ -341,11 +366,19 @@ async function main() {
       orderNumber: "BZQ-20261109-0003",
       buyerId: buyerUser.id,
       storeId: store.id,
+      conversationId: conversation.id,
       totalAmount: 180.0,
       paymentMethod: "CASH",
       orderStatus: "PENDING_CONFIRMATION",
       deliveryMethod: "PICKUP",
       pickupInstructions: "Student Center lobby stairs",
+    },
+  });
+
+  await prisma.conversationTicket.create({
+    data: {
+      conversationId: conversation.id,
+      orderId: order3.id,
     },
   });
 

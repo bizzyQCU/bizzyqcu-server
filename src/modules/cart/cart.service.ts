@@ -9,12 +9,19 @@ const CART_ITEMS_INCLUDE = {
         select: {
           id: true,
           name: true,
+          description: true,
           price: true,
           imageUrls: true,
           stockQuantity: true,
           isAvailable: true,
           approvalStatus: true,
-          deletedAt: true,
+          category: {
+            select: {
+              id: true,
+              name: true,
+              slug: true,
+            },
+          },
           store: {
             select: {
               id: true,
@@ -24,9 +31,7 @@ const CART_ITEMS_INCLUDE = {
               approvalStatus: true,
               sellerProfile: {
                 select: {
-                  verificationStatus: true,
                   isPaymongoVerified: true,
-                  user: { select: { isBanned: true } },
                 },
               },
             },
@@ -45,88 +50,13 @@ export class CartService {
   static async getOrCreateCart(userId: string) {
     let cart = await prisma.cart.findUnique({
       where: { userId },
-      include: {
-        items: {
-          include: {
-            product: {
-              select: {
-                id: true,
-                name: true,
-                price: true,
-                imageUrls: true,
-                stockQuantity: true,
-                isAvailable: true,
-                approvalStatus: true,
-                category: {
-                  select: {
-                    id: true,
-                    name: true,
-                    slug: true,
-                  },
-                },
-                store: {
-                  select: {
-                    id: true,
-                    name: true,
-                    pickupLocation: true,
-                    isOpen: true,
-                    approvalStatus: true,
-                    sellerProfile: {
-                      select: {
-                        isPaymongoVerified: true,
-                      },
-                    },
-                  },
-                },
-              },
-            },
-          },
-          orderBy: { id: "asc" },
-        },
-      },
+      include: CART_ITEMS_INCLUDE,
     });
 
     if (!cart) {
       cart = await prisma.cart.create({
         data: { userId },
-        include: {
-          items: {
-            include: {
-              product: {
-                select: {
-                  id: true,
-                  name: true,
-                  price: true,
-                  imageUrls: true,
-                  stockQuantity: true,
-                  isAvailable: true,
-                  approvalStatus: true,
-                  category: {
-                    select: {
-                      id: true,
-                      name: true,
-                      slug: true,
-                    },
-                  },
-                  store: {
-                    select: {
-                      id: true,
-                      name: true,
-                      pickupLocation: true,
-                      isOpen: true,
-                      approvalStatus: true,
-                      sellerProfile: {
-                        select: {
-                          isPaymongoVerified: true,
-                        },
-                      },
-                    },
-                  },
-                },
-              },
-            },
-          },
-        },
+        include: CART_ITEMS_INCLUDE,
       });
     }
 
