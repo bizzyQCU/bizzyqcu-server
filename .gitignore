@@ -19,3 +19,5 @@ Prompt.md
 .postman/
 postman/
 dist
+
+.worktrees/
