@@ -1,5 +1,6 @@
 import { prisma } from "../../config/db";
 import { AppError } from "../../utils/AppError";
+import { withPerishableProduct } from "../../utils/perishable";
 
 const CART_ITEMS_INCLUDE = {
   items: {
@@ -44,35 +45,97 @@ export class CartService {
   static async getOrCreateCart(userId: string) {
     let cart = await prisma.cart.findUnique({
       where: { userId },
-      include: CART_ITEMS_INCLUDE,
+      include: {
+        items: {
+          include: {
+            product: {
+              select: {
+                id: true,
+                name: true,
+                price: true,
+                imageUrls: true,
+                stockQuantity: true,
+                isAvailable: true,
+                approvalStatus: true,
+                category: {
+                  select: {
+                    id: true,
+                    name: true,
+                    slug: true,
+                  },
+                },
+                store: {
+                  select: {
+                    id: true,
+                    name: true,
+                    pickupLocation: true,
+                    isOpen: true,
+                    approvalStatus: true,
+                    sellerProfile: {
+                      select: {
+                        isPaymongoVerified: true,
+                      },
+                    },
+                  },
+                },
+              },
+            },
+          },
+          orderBy: { id: "asc" },
+        },
+      },
     });
 
     if (!cart) {
       cart = await prisma.cart.create({
         data: { userId },
-        include: CART_ITEMS_INCLUDE,
+        include: {
+          items: {
+            include: {
+              product: {
+                select: {
+                  id: true,
+                  name: true,
+                  price: true,
+                  imageUrls: true,
+                  stockQuantity: true,
+                  isAvailable: true,
+                  approvalStatus: true,
+                  category: {
+                    select: {
+                      id: true,
+                      name: true,
+                      slug: true,
+                    },
+                  },
+                  store: {
+                    select: {
+                      id: true,
+                      name: true,
+                      pickupLocation: true,
+                      isOpen: true,
+                      approvalStatus: true,
+                      sellerProfile: {
+                        select: {
+                          isPaymongoVerified: true,
+                        },
+                      },
+                    },
+                  },
+                },
+              },
+            },
+          },
+        },
       });
     }
 
     return {
       ...cart,
-      items: cart.items
-        .filter((item) => item.product.deletedAt === null)
-        .map((item) => {
-          const isSellerBanned = Boolean(
-            item.product.store?.sellerProfile?.user?.isBanned
-          );
-          const isSellerUnverified =
-            item.product.store?.sellerProfile?.verificationStatus !== "VERIFIED";
-          if (!isSellerBanned && !isSellerUnverified) return item;
-          return {
-            ...item,
-            product: {
-              ...item.product,
-              isAvailable: false,
-            },
-          };
-        }),
+      items: cart.items.map((item) => ({
+        ...item,
+        product: withPerishableProduct(item.product),
+      })),
     };
   }
 

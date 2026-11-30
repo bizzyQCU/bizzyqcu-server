@@ -18,13 +18,11 @@ import { PayMongoService } from "./paymongo.service";
 import { env } from "../../config/env";
 import { parseDateRangeFilter, splitCsvParam } from "../../utils/queryFilters";
 import {
-  formatBanMessage,
-  formatMuteMessage,
-  formatRestrictionMessage,
-  isEffectivelyMuted,
-  isEffectivelyRestricted,
-} from "../../utils/moderation";
-
+import {
+  hasPerishableOrderItems,
+  PERISHABLE_NON_CANCELLABLE_MESSAGE,
+  withPerishableOrder,
+} from "../../utils/perishable";
 type CheckoutData = {
   buyerId: string;
   deliveryMethod: DeliveryMethod;
@@ -58,8 +56,20 @@ function normalizeContactNumber(raw?: string | null): string | null {
   return trimmed || null;
 }
 
+const orderItemWithCategory = {
+  include: {
+    product: {
+      select: {
+        id: true,
+        categoryId: true,
+        category: { select: { id: true, name: true, slug: true } },
+      },
+    },
+  },
+} as const;
+
 const orderDetails = {
-  items: true,
+  items: orderItemWithCategory,
   payment: true,
   store: { select: { id: true, name: true, pickupLocation: true } },
   statusHistory: { orderBy: { createdAt: "asc" as const } },
@@ -80,6 +90,7 @@ export class OrdersService {
     const order = await prisma.order.findUnique({
       where: { id: orderId },
       include: {
+        items: orderItemWithCategory,
         store: {
           select: {
             id: true,
@@ -248,11 +259,11 @@ export class OrdersService {
     await this.expireStalePendingOrders().catch(() => { });
     const args = this.buildOrderQueryArgs(query);
 
-    return prisma.order.findMany({
+    const orders = await prisma.order.findMany({
       where: { buyerId, ...args.where },
       include: {
         store: { select: { id: true, name: true, pickupLocation: true } },
-        items: true,
+        items: orderItemWithCategory,
         payment: {
           select: {
             id: true,
@@ -284,6 +295,8 @@ export class OrdersService {
       ...(args.skip !== undefined ? { skip: args.skip } : {}),
       ...(args.take !== undefined ? { take: args.take } : {}),
     });
+
+    return orders.map(withPerishableOrder);
   }
 
   /**
@@ -303,7 +316,7 @@ export class OrdersService {
 
     const args = this.buildOrderQueryArgs(query);
 
-    return prisma.order.findMany({
+    const orders = await prisma.order.findMany({
       where: { storeId: store.id, ...args.where },
       include: {
         buyer: {
@@ -315,7 +328,7 @@ export class OrdersService {
             contactNumber: true,
           },
         },
-        items: true,
+        items: orderItemWithCategory,
         payment: {
           select: {
             id: true,
@@ -338,6 +351,8 @@ export class OrdersService {
       ...(args.skip !== undefined ? { skip: args.skip } : {}),
       ...(args.take !== undefined ? { take: args.take } : {}),
     });
+
+    return orders.map(withPerishableOrder);
   }
 
   /**
@@ -350,7 +365,7 @@ export class OrdersService {
     await this.expireStalePendingOrders().catch(() => { });
     await this.assertCanAccessOrder(orderId, actor);
 
-    return prisma.order.findUniqueOrThrow({
+    const order = await prisma.order.findUniqueOrThrow({
       where: { id: orderId },
       include: {
         store: {
@@ -371,7 +386,7 @@ export class OrdersService {
             contactNumber: true,
           },
         },
-        items: true,
+        items: orderItemWithCategory,
         payment: {
           select: {
             id: true,
@@ -404,6 +419,8 @@ export class OrdersService {
         },
       },
     });
+
+    return withPerishableOrder(order);
   }
 
   /**
@@ -553,7 +570,7 @@ export class OrdersService {
         orderBy: { createdAt: "asc" },
       });
       if (existing.length > 0) {
-        return { orders: existing, deduplicated: true };
+        return { orders: existing.map(withPerishableOrder), deduplicated: true };
       }
     }
 
@@ -575,7 +592,7 @@ export class OrdersService {
           orderBy: { createdAt: "asc" },
         });
         if (existing.length > 0) {
-          return { orders: existing, deduplicated: true };
+          return { orders: existing.map(withPerishableOrder), deduplicated: true };
         }
       }
       throw error;
@@ -973,7 +990,7 @@ export class OrdersService {
           });
         }
 
-        return { orders: withCheckout };
+        return { orders: withCheckout.map(withPerishableOrder) };
       } catch (error) {
         if (error instanceof AppError) throw error;
         await this.cancelUnpaidOrders(orderIds, "FAILED");
@@ -990,7 +1007,7 @@ export class OrdersService {
       }
     }
 
-    return { orders: createdOrders };
+    return { orders: createdOrders.map(withPerishableOrder) };
   }
 
   /**
@@ -1073,6 +1090,7 @@ export class OrdersService {
     const order = await prisma.order.findUnique({
       where: { id: orderId },
       include: {
+        items: orderItemWithCategory,
         store: {
           select: {
             id: true,
@@ -1117,6 +1135,9 @@ export class OrdersService {
           "Buyers may only cancel their own unpaid orders awaiting payment or confirmation.",
           403
         );
+      }
+      if (hasPerishableOrderItems(order.items)) {
+        throw new AppError(PERISHABLE_NON_CANCELLABLE_MESSAGE, 403);
       }
     } else {
       throw new AppError(
@@ -1335,6 +1356,6 @@ export class OrdersService {
       void PayMongoService.dispatchOrderReceiptEmail(updatedOrder.id, "payment_receipt");
     }
 
-    return updatedOrder;
+    return withPerishableOrder(updatedOrder);
   }
 }
