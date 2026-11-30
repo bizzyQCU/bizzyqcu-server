@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { optionalBlankString, optionalBooleanQuery } from "../../utils/queryFilters";
 
 export const createProductSchema = z.object({
   body: z.object({
@@ -51,7 +52,9 @@ export const listPublicStoresSchema = z.object({
     sellerType: z
       .enum(["STUDENT_ENTERPRISE", "RECOGNIZED_ORGANIZATION", "INDEPENDENT_SELLER"])
       .optional(),
-    sort: z.enum(["newest", "name_asc"]).default("newest"),
+    openOnly: optionalBooleanQuery,
+    paymongoVerified: optionalBooleanQuery,
+    sort: z.enum(["newest", "name_asc", "products_desc"]).default("newest"),
     page: z.coerce.number().int().positive().default(1),
     limit: z.coerce.number().int().positive().max(50).default(12),
   }),
@@ -88,9 +91,24 @@ export const updateProductSchema = z.object({
 
 // Validate seller product list query parameters
 export const sellerProductsQuerySchema = z.object({
-  query: z.object({
-    page: z.coerce.number().int().positive().optional(),
-    limit: z.coerce.number().int().positive().max(100).optional(),
-    approvalStatus: z.enum(["PENDING", "VERIFIED", "REJECTED"]).optional(),
-  }).optional(),
+  query: z
+    .object({
+      page: z.coerce.number().int().positive().optional(),
+      limit: z.coerce.number().int().positive().max(100).optional(),
+      search: optionalBlankString,
+      categoryId: z.string().uuid("Invalid category ID").optional(),
+      approvalStatus: z.enum(["PENDING", "VERIFIED", "REJECTED"]).optional(),
+      isAvailable: optionalBooleanQuery,
+      stockStatus: z.enum(["IN_STOCK", "LOW_STOCK", "OUT_OF_STOCK"]).optional(),
+      minPrice: z.coerce.number().nonnegative().optional(),
+      maxPrice: z.coerce.number().nonnegative().optional(),
+      sort: z
+        .enum(["newest", "oldest", "price_asc", "price_desc", "stock_asc", "stock_desc", "name_asc"])
+        .default("newest"),
+    })
+    .refine(
+      (q) => q.minPrice === undefined || q.maxPrice === undefined || q.minPrice <= q.maxPrice,
+      { message: "minPrice cannot be greater than maxPrice", path: ["minPrice"] }
+    )
+    .optional(),
 });

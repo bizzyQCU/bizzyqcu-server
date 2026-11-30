@@ -3,6 +3,7 @@ import { AppError } from "../../utils/AppError";
 import { AUDIT_ACTIONS, logAudit } from "../../utils/audit";
 import { InventoryService } from "../marketplace/inventory.service";
 import { NotificationService } from "../notifications/notifications.service";
+import { parseDateRangeFilter } from "../../utils/queryFilters";
 import type { RefundListQuery } from "./refunds.validation";
 
 /** Buyers may open a refund request up to this many days after completion/payment. */
@@ -237,12 +238,34 @@ export class RefundService {
 
   static async listForAdmin(query: RefundListQuery) {
     const { page, limit, skip } = paginate(query);
-    const where: Prisma.RefundRequestWhereInput = query.status ? { status: query.status } : {};
+    const createdAt = parseDateRangeFilter(query.from, query.to);
+    const search = query.search?.trim();
+    const where: Prisma.RefundRequestWhereInput = {
+      ...(query.status ? { status: query.status } : {}),
+      ...(createdAt ? { createdAt } : {}),
+      ...(search
+        ? {
+            OR: [
+              { id: { contains: search, mode: "insensitive" } },
+              { order: { orderNumber: { contains: search, mode: "insensitive" } } },
+              { buyer: { fullName: { contains: search, mode: "insensitive" } } },
+              { buyer: { qcuIdNumber: { contains: search, mode: "insensitive" } } },
+              { store: { name: { contains: search, mode: "insensitive" } } },
+            ],
+          }
+        : {}),
+    };
+    const orderBy: Prisma.RefundRequestOrderByWithRelationInput =
+      query.sort === "oldest"
+        ? { createdAt: "asc" }
+        : query.sort === "amount_desc"
+          ? { requestedAmount: "desc" }
+          : { createdAt: "desc" };
     const [items, total] = await Promise.all([
       prisma.refundRequest.findMany({
         where,
         include: refundInclude,
-        orderBy: { createdAt: "desc" },
+        orderBy,
         skip,
         take: limit,
       }),

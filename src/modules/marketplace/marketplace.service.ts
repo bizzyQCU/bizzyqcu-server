@@ -20,10 +20,36 @@ type UpdateProductData = {
   imageUrls?: string[];
 };
 
+type SellerProductsSort =
+  | "newest"
+  | "oldest"
+  | "price_asc"
+  | "price_desc"
+  | "stock_asc"
+  | "stock_desc"
+  | "name_asc";
+
 type SellerProductsQuery = {
   page?: number;
   limit?: number;
+  search?: string;
+  categoryId?: string;
   approvalStatus?: VerificationStatus;
+  isAvailable?: boolean;
+  stockStatus?: "IN_STOCK" | "LOW_STOCK" | "OUT_OF_STOCK";
+  minPrice?: number;
+  maxPrice?: number;
+  sort?: SellerProductsSort;
+};
+
+const SELLER_PRODUCT_ORDER_BY: Record<SellerProductsSort, Prisma.ProductOrderByWithRelationInput> = {
+  newest: { createdAt: "desc" },
+  oldest: { createdAt: "asc" },
+  price_asc: { price: "asc" },
+  price_desc: { price: "desc" },
+  stock_asc: { stockQuantity: "asc" },
+  stock_desc: { stockQuantity: "desc" },
+  name_asc: { name: "asc" },
 };
 
 export class MarketplaceService {
@@ -102,7 +128,7 @@ export class MarketplaceService {
   }
 
   // Seller: Retrieve all products belonging to the seller's store (with pagination and status filters)
-  static async getSellerProducts(userId: string, query: SellerProductsQuery) {
+  static async getSellerProducts(userId: string, query: SellerProductsQuery = {}) {
     const page = query.page && query.page > 0 ? Number(query.page) : 1;
     const limit = query.limit && query.limit > 0 ? Number(query.limit) : 20;
 
@@ -115,15 +141,41 @@ export class MarketplaceService {
       throw new AppError("You have not registered a store yet.", 404);
     }
 
+    const stockFilter: Prisma.IntFilter | undefined =
+      query.stockStatus === "IN_STOCK"
+        ? { gt: 5 }
+        : query.stockStatus === "LOW_STOCK"
+          ? { gt: 0, lte: 5 }
+          : query.stockStatus === "OUT_OF_STOCK"
+            ? { equals: 0 }
+            : undefined;
+
     const where: Prisma.ProductWhereInput = {
       storeId: store.id,
       ...(query.approvalStatus ? { approvalStatus: query.approvalStatus } : {}),
+      ...(query.categoryId ? { categoryId: query.categoryId } : {}),
+      ...(query.isAvailable !== undefined ? { isAvailable: query.isAvailable } : {}),
+      ...(stockFilter ? { stockQuantity: stockFilter } : {}),
+      ...(query.minPrice !== undefined || query.maxPrice !== undefined
+        ? { price: { gte: query.minPrice, lte: query.maxPrice } }
+        : {}),
+      ...(query.search
+        ? {
+            OR: [
+              { name: { contains: query.search, mode: "insensitive" } },
+              { description: { contains: query.search, mode: "insensitive" } },
+              { category: { name: { contains: query.search, mode: "insensitive" } } },
+            ],
+          }
+        : {}),
     };
+
+    const orderBy = SELLER_PRODUCT_ORDER_BY[query.sort || "newest"] ?? { createdAt: "desc" };
 
     const [items, total] = await Promise.all([
       prisma.product.findMany({
         where,
-        orderBy: { createdAt: "desc" },
+        orderBy,
         skip: (page - 1) * limit,
         take: limit,
         include: {

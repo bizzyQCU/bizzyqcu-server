@@ -134,6 +134,22 @@ async function main() {
 
   console.log("Test accounts ready (password:", rawPassword, "):");
   console.table(seededUsers);
+
+  const canonicalCategories = [
+    { name: "Food & Beverages", slug: "food-beverages" },
+    { name: "Apparel & Uniforms", slug: "apparel-uniforms" },
+    { name: "Academic & Stationery", slug: "academic-stationery" },
+    { name: "Tech & Accessories", slug: "tech-accessories" },
+  ];
+
+  for (const cat of canonicalCategories) {
+    await prisma.category.upsert({
+      where: { slug: cat.slug },
+      update: { name: cat.name },
+      create: cat,
+    });
+  }
+  console.log("Canonical categories ready:", canonicalCategories.map((c) => c.name).join(", "));
 }
 
 main()

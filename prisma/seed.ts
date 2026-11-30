@@ -165,17 +165,23 @@ async function main() {
   });
 
   // 4. Categories & Products
-  const catMerch = await prisma.category.create({
-    data: { name: "Merchandise & Stationery", slug: "merch-stationery" },
-  });
   const catFood = await prisma.category.create({
     data: { name: "Food & Beverages", slug: "food-beverages" },
+  });
+  const catApparel = await prisma.category.create({
+    data: { name: "Apparel & Uniforms", slug: "apparel-uniforms" },
+  });
+  const catAcademic = await prisma.category.create({
+    data: { name: "Academic & Stationery", slug: "academic-stationery" },
+  });
+  await prisma.category.create({
+    data: { name: "Tech & Accessories", slug: "tech-accessories" },
   });
 
   await prisma.product.create({
     data: {
       storeId: store.id,
-      categoryId: catMerch.id,
+      categoryId: catAcademic.id,
       name: "QCU Laser-Engraved Ballpoint Pen",
       description: "Metallic executive ballpoint pen with matte finish and laser-etched Quezon City University logo.",
       price: 85.0,
@@ -192,7 +198,7 @@ async function main() {
   const product1 = await prisma.product.create({
     data: {
       storeId: store.id,
-      categoryId: catMerch.id,
+      categoryId: catApparel.id,
       name: "QCU Campus Classic Hoodie",
       description: "Comfortable heavyweight fleece hoodie with embroidered QCU insignia.",
       price: 450.0,
@@ -206,7 +212,7 @@ async function main() {
   const product2 = await prisma.product.create({
     data: {
       storeId: store.id,
-      categoryId: catMerch.id,
+      categoryId: catAcademic.id,
       name: "QCU Lanyard & Card Case",
       description: "Durable sublimation lanyard with premium safety clip and ID case.",
       price: 120.0,

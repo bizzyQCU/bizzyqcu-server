@@ -1,8 +1,10 @@
 import { Request, Response } from "express";
 import { asyncHandler } from "../../utils/asyncHandler";
 import { requestIp } from "../../utils/audit";
+import { getValidatedQuery } from "../../middlewares/validate.middleware";
 import { OrdersService } from "./orders.service";
 import { PayMongoService } from "./paymongo.service";
+import type { ListOrdersQuery } from "./orders.validation";
 
 export class OrdersController {
   /**
@@ -10,7 +12,8 @@ export class OrdersController {
    * Retrieves all orders placed by the authenticated buyer.
    */
   static getMyOrders = asyncHandler(async (req: Request, res: Response) => {
-    const orders = await OrdersService.getUserOrders(req.user!.id);
+    const query = getValidatedQuery<ListOrdersQuery>(req, res);
+    const orders = await OrdersService.getUserOrders(req.user!.id, query);
 
     res.status(200).json({
       success: true,
@@ -24,7 +27,8 @@ export class OrdersController {
    * Retrieves all incoming orders placed to the authenticated seller's store.
    */
   static getSellerOrders = asyncHandler(async (req: Request, res: Response) => {
-    const orders = await OrdersService.getSellerOrders(req.user!.id);
+    const query = getValidatedQuery<ListOrdersQuery>(req, res);
+    const orders = await OrdersService.getSellerOrders(req.user!.id, query);
 
     res.status(200).json({
       success: true,

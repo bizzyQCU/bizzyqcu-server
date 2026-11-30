@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { AUDIT_ACTIONS } from "../../utils/audit";
 import { paginationSchema } from "../../utils/pagination";
+import { hasValidDateRange, optionalDateQuery } from "../../utils/queryFilters";
 
 /**
  * Castro & Duay's complaint, audit log, and transaction monitoring validation schemas.
@@ -48,12 +49,20 @@ export const createComplaintSchema = z.object({
 });
 
 export const getComplaintsQuerySchema = z.object({
-  query: paginationSchema.extend({
-    status: optionalBlankToUndefined(z.enum(COMPLAINT_STATUSES)),
-    orderId: optionalBlankToUndefined(z.string().uuid("Invalid order ID")),
-    complainantId: optionalBlankToUndefined(z.string().uuid("Invalid complainant ID")),
-    search: optionalBlankToUndefined(z.string().trim()),
-  }),
+  query: paginationSchema
+    .extend({
+      status: optionalBlankToUndefined(z.enum(COMPLAINT_STATUSES)),
+      orderId: optionalBlankToUndefined(z.string().uuid("Invalid order ID")),
+      complainantId: optionalBlankToUndefined(z.string().uuid("Invalid complainant ID")),
+      search: optionalBlankToUndefined(z.string().trim()),
+      from: optionalDateQuery,
+      to: optionalDateQuery,
+      sort: z.enum(["newest", "oldest"]).default("newest"),
+    })
+    .refine((q) => hasValidDateRange(q.from, q.to), {
+      message: "Start date cannot be after end date",
+      path: ["from"],
+    }),
 });
 
 export const getComplaintByIdSchema = z.object({
@@ -77,13 +86,22 @@ export const resolveComplaintSchema = z.object({
 });
 
 export const getAuditLogsQuerySchema = z.object({
-  query: paginationSchema.extend({
-    subsystem: optionalBlankToUndefined(
-      z.enum(["AUTH", "MARKETPLACE", "ORDERS", "ADMIN"])
-    ),
-    action: optionalBlankToUndefined(z.string().trim()),
-    actorId: optionalBlankToUndefined(z.string().uuid("Invalid actor ID")),
-  }),
+  query: paginationSchema
+    .extend({
+      subsystem: optionalBlankToUndefined(
+        z.enum(["AUTH", "MARKETPLACE", "ORDERS", "ADMIN"])
+      ),
+      action: optionalBlankToUndefined(z.string().trim()),
+      search: optionalBlankToUndefined(z.string().trim()),
+      actorId: optionalBlankToUndefined(z.string().uuid("Invalid actor ID")),
+      from: optionalDateQuery,
+      to: optionalDateQuery,
+      sort: z.enum(["newest", "oldest"]).default("newest"),
+    })
+    .refine((q) => hasValidDateRange(q.from, q.to), {
+      message: "Start date cannot be after end date",
+      path: ["from"],
+    }),
 });
 
 export const createAuditLogSchema = z.object({
@@ -104,14 +122,28 @@ export const createAuditLogSchema = z.object({
 });
 
 export const getTransactionLogsQuerySchema = z.object({
-  query: paginationSchema.extend({
-    status: optionalBlankToUndefined(
-      z.enum(["PENDING", "PAID", "FAILED", "CANCELLED"])
+  query: paginationSchema
+    .extend({
+      status: optionalBlankToUndefined(
+        z.enum(["PENDING", "PAID", "FAILED", "CANCELLED"])
+      ),
+      method: optionalBlankToUndefined(z.enum(["CASH", "GCASH_PAYMONGO"])),
+      orderId: optionalBlankToUndefined(z.string().uuid("Invalid order ID")),
+      search: optionalBlankToUndefined(z.string().trim()),
+      from: optionalDateQuery,
+      to: optionalDateQuery,
+      minAmount: z.coerce.number().nonnegative().optional(),
+      maxAmount: z.coerce.number().nonnegative().optional(),
+      sort: z.enum(["newest", "oldest", "amount_desc", "amount_asc"]).default("newest"),
+    })
+    .refine((q) => hasValidDateRange(q.from, q.to), {
+      message: "Start date cannot be after end date",
+      path: ["from"],
+    })
+    .refine(
+      (q) => q.minAmount === undefined || q.maxAmount === undefined || q.minAmount <= q.maxAmount,
+      { message: "minAmount cannot exceed maxAmount", path: ["minAmount"] }
     ),
-    method: optionalBlankToUndefined(z.enum(["CASH", "GCASH_PAYMONGO"])),
-    orderId: optionalBlankToUndefined(z.string().uuid("Invalid order ID")),
-    search: optionalBlankToUndefined(z.string().trim()),
-  }),
 });
 
 export const getTransactionByIdSchema = z.object({

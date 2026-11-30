@@ -1,6 +1,7 @@
 import { Request, Response } from "express";
 import { asyncHandler } from "../../utils/asyncHandler";
-import { StoreService } from "./store.service";
+import { getValidatedQuery } from "../../middlewares/validate.middleware";
+import { StoreService, type PublicStoresQuery } from "./store.service";
 
 export class StoreController {
   // Register a new store
@@ -29,14 +30,7 @@ export class StoreController {
 
   // Get public verified stores directory
   static listPublicStores = asyncHandler(async (req: Request, res: Response) => {
-    const query = {
-      search: req.query.search ? String(req.query.search) : undefined,
-      categoryId: req.query.categoryId ? String(req.query.categoryId) : undefined,
-      sellerType: req.query.sellerType as any,
-      sort: (req.query.sort === "name_asc" ? "name_asc" : "newest") as "newest" | "name_asc",
-      page: req.query.page ? Number(req.query.page) : 1,
-      limit: req.query.limit ? Number(req.query.limit) : 12,
-    };
+    const query = getValidatedQuery<PublicStoresQuery>(req, res);
     const result = await StoreService.listPublicStores(query);
 
     res.status(200).json({

@@ -2,6 +2,7 @@ import { prisma, Prisma, ComplaintStatus, PaymentStatus, PaymentMethod } from ".
 import { AppError } from "../../utils/AppError";
 import { AUDIT_ACTIONS, logAudit, requestIp, AuditSubsystem } from "../../utils/audit";
 import { buildPagination, skipTake } from "../../utils/pagination";
+import { parseDateRangeFilter } from "../../utils/queryFilters";
 import type {
   CreateComplaintInput,
   GetComplaintsQuery,
@@ -94,19 +95,22 @@ export class AdminService {
    * View all complaints with pagination and filtering (Admin only).
    */
   static async getComplaints(query: GetComplaintsQuery) {
-    const { page, limit, status, orderId, complainantId, search } = query;
+    const { page, limit, status, orderId, complainantId, search, from, to, sort } = query;
     const { skip, take } = skipTake(page, limit);
+    const createdAt = parseDateRangeFilter(from, to);
 
     const where: Prisma.ComplaintWhereInput = {
       ...(status && { status }),
       ...(orderId && { orderId }),
       ...(complainantId && { complainantId }),
+      ...(createdAt && { createdAt }),
       ...(search && {
         OR: [
           { subject: { contains: search, mode: "insensitive" } },
           { description: { contains: search, mode: "insensitive" } },
           { complainant: { fullName: { contains: search, mode: "insensitive" } } },
           { complainant: { email: { contains: search, mode: "insensitive" } } },
+          { complainant: { qcuIdNumber: { contains: search, mode: "insensitive" } } },
           { order: { orderNumber: { contains: search, mode: "insensitive" } } },
         ],
       }),
@@ -136,7 +140,7 @@ export class AdminService {
             },
           },
         },
-        orderBy: { createdAt: "desc" },
+        orderBy: { createdAt: sort === "oldest" ? "asc" : "desc" },
         skip,
         take,
       }),
@@ -309,13 +313,27 @@ export class AdminService {
    * View system activity & audit logs with pagination and filters.
    */
   static async getAuditLogs(query: GetAuditLogsQuery) {
-    const { page, limit, subsystem, action, actorId } = query;
+    const { page, limit, subsystem, action, search, actorId, from, to, sort } = query;
     const { skip, take } = skipTake(page, limit);
+    const createdAt = parseDateRangeFilter(from, to);
+    const term = search || action;
 
     const where: Prisma.AuditLogWhereInput = {
       ...(subsystem && { subsystem }),
-      ...(action && { action: { contains: action, mode: "insensitive" } }),
       ...(actorId && { actorId }),
+      ...(createdAt && { createdAt }),
+      ...(search
+        ? {
+            OR: [
+              { action: { contains: search, mode: "insensitive" } },
+              { targetId: { contains: search, mode: "insensitive" } },
+              { actor: { fullName: { contains: search, mode: "insensitive" } } },
+              { actor: { qcuIdNumber: { contains: search, mode: "insensitive" } } },
+            ],
+          }
+        : term
+          ? { action: { contains: term, mode: "insensitive" } }
+          : {}),
     };
 
     const [items, total] = await Promise.all([
@@ -327,11 +345,12 @@ export class AdminService {
               id: true,
               fullName: true,
               email: true,
+              qcuIdNumber: true,
               role: true,
             },
           },
         },
-        orderBy: { createdAt: "desc" },
+        orderBy: { createdAt: sort === "oldest" ? "asc" : "desc" },
         skip,
         take,
       }),
@@ -392,21 +411,37 @@ export class AdminService {
    * split payment sub-accounts, and transaction status.
    */
   static async getTransactionLogs(query: GetTransactionLogsQuery) {
-    const { page, limit, status, method, orderId, search } = query;
+    const { page, limit, status, method, orderId, search, from, to, minAmount, maxAmount, sort } = query;
     const { skip, take } = skipTake(page, limit);
+    const createdAt = parseDateRangeFilter(from, to);
 
     const where: Prisma.PaymentTransactionWhereInput = {
       ...(status && { status }),
       ...(method && { method }),
       ...(orderId && { orderId }),
+      ...(createdAt && { createdAt }),
+      ...(minAmount !== undefined || maxAmount !== undefined
+        ? { amount: { gte: minAmount, lte: maxAmount } }
+        : {}),
       ...(search && {
         OR: [
           { paymongoCheckoutId: { contains: search, mode: "insensitive" } },
           { paymongoPaymentIntentId: { contains: search, mode: "insensitive" } },
           { order: { orderNumber: { contains: search, mode: "insensitive" } } },
+          { order: { buyer: { fullName: { contains: search, mode: "insensitive" } } } },
+          { order: { store: { name: { contains: search, mode: "insensitive" } } } },
         ],
       }),
     };
+
+    const orderBy: Prisma.PaymentTransactionOrderByWithRelationInput =
+      sort === "oldest"
+        ? { createdAt: "asc" }
+        : sort === "amount_desc"
+          ? { amount: "desc" }
+          : sort === "amount_asc"
+            ? { amount: "asc" }
+            : { createdAt: "desc" };
 
     const [transactions, total] = await Promise.all([
       prisma.paymentTransaction.findMany({
@@ -426,7 +461,7 @@ export class AdminService {
             },
           },
         },
-        orderBy: { createdAt: "desc" },
+        orderBy,
         skip,
         take,
       }),

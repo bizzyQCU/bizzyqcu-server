@@ -84,19 +84,6 @@ export class AuthController {
         });
     });
 
-    static applyForSeller = asyncHandler(async (req: Request, res: Response) => {
-        const sellerProfile = await AuthService.applyForSeller(
-            req.user!.id,
-            req.body
-        );
-
-        res.status(201).json({
-            success: true,
-            message: "Seller endorsement application submitted. Pending administrator verification.",
-            data: sellerProfile,
-        });
-    });
-
     // ==========================================
     // 2. ACCOUNT STATUS TRACKING CRUD (Manuel)
     // ==========================================

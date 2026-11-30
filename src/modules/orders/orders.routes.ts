@@ -9,6 +9,7 @@ import {
   orderIdParamSchema,
   createOrderMessageSchema,
   paymongoOnboardSchema,
+  listOrdersQuerySchema,
 } from "./orders.validation";
 import { requireAuth } from "../../middlewares/auth.middleware";
 import { canPurchase, isSeller, isVerified } from "../../middlewares/rbac.middleware";
@@ -19,8 +20,8 @@ const router = Router();
 router.use(requireAuth);
 
 // 1. Order History
-router.get("/my-orders", canPurchase, OrdersController.getMyOrders);
-router.get("/seller", isSeller, OrdersController.getSellerOrders);
+router.get("/my-orders", canPurchase, validate(listOrdersQuerySchema), OrdersController.getMyOrders);
+router.get("/seller", isSeller, validate(listOrdersQuerySchema), OrdersController.getSellerOrders);
 
 // 2. Pickup & Campus Delivery Options
 router.get("/pickup-locations", OrdersController.getPickupLocations);

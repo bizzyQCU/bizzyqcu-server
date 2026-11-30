@@ -1,15 +1,19 @@
 import { z } from "zod";
+import { optionalBooleanQuery } from "../../utils/queryFilters";
 
 const searchProductsQuery = z
   .object({
     search: z.string().trim().min(1).optional(),
     categoryId: z.string().uuid("Invalid category ID").optional(),
+    storeId: z.string().uuid("Invalid store ID").optional(),
     sellerType: z
       .enum(["STUDENT_ENTERPRISE", "RECOGNIZED_ORGANIZATION", "INDEPENDENT_SELLER"])
       .optional(),
+    openOnly: optionalBooleanQuery,
+    paymongoVerified: optionalBooleanQuery,
     minPrice: z.coerce.number().nonnegative().optional(),
     maxPrice: z.coerce.number().nonnegative().optional(),
-    sort: z.enum(["newest", "price_asc", "price_desc"]).default("newest"),
+    sort: z.enum(["newest", "price_asc", "price_desc", "name_asc"]).default("newest"),
     page: z.coerce.number().int().positive().default(1),
     limit: z.coerce.number().int().positive().max(50).default(12),
   })

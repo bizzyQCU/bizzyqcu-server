@@ -10,7 +10,6 @@ import {
     requestRegistrationOtpSchema,
     verifyRegistrationOtpSchema,
     registerUserSchema,
-    registerSellerSchema,
     resubmitUserVerificationSchema,
     resubmitSellerVerificationSchema,
     verificationUploadSchema,
@@ -67,20 +66,6 @@ router.post(
     "/register",
     validate(registerUserSchema),
     AuthController.register
-);
-
-router.post(
-    "/seller-application",
-    requireAuth,
-    validate(registerSellerSchema),
-    AuthController.applyForSeller
-);
-
-router.post(
-    "/seller/register",
-    requireAuth,
-    validate(registerSellerSchema),
-    AuthController.applyForSeller
 );
 
 // ==========================================

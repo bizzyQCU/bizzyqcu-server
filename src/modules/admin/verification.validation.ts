@@ -12,6 +12,11 @@ export const listVerificationsSchema = z.object({
   query: paginationSchema.extend({
     type: z.enum(VERIFICATION_TYPES).default("user"),
     search: z.string().trim().min(1).optional(),
+    sellerType: z
+      .enum(["STUDENT_ENTERPRISE", "RECOGNIZED_ORGANIZATION", "INDEPENDENT_SELLER"])
+      .optional(),
+    memberType: z.enum(["STUDENT", "FACULTY", "STAFF"]).optional(),
+    sort: z.enum(["oldest", "newest"]).default("oldest"),
   }),
 });
 
