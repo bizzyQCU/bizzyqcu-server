@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { paginationSchema } from "../../utils/pagination";
 
-export const VERIFICATION_TYPES = ["user", "seller", "store", "product"] as const;
+export const VERIFICATION_TYPES = ["user", "seller", "store", "product", "paymongo"] as const;
 export type VerificationType = (typeof VERIFICATION_TYPES)[number];
 
 /**

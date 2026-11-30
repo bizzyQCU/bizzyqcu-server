@@ -253,6 +253,48 @@ export class VerificationService {
         };
       }
 
+      case "paymongo": {
+        const where: Prisma.SellerProfileWhereInput = {
+          verificationStatus: "VERIFIED",
+          isPaymongoVerified: false,
+          paymongoSubAccountId: { not: null },
+        };
+        const [items, total] = await Promise.all([
+          prisma.sellerProfile.findMany({
+            where,
+            select: {
+              id: true,
+              sellerType: true,
+              paymongoSubAccountId: true,
+              isPaymongoVerified: true,
+              verificationStatus: true,
+              updatedAt: true,
+              user: {
+                select: {
+                  id: true,
+                  qcuIdNumber: true,
+                  fullName: true,
+                  email: true,
+                },
+              },
+              store: {
+                select: {
+                  id: true,
+                  name: true,
+                  slug: true,
+                  approvalStatus: true,
+                },
+              },
+            },
+            orderBy: { updatedAt: "asc" },
+            skip,
+            take,
+          }),
+          prisma.sellerProfile.count({ where }),
+        ]);
+        return { type, items, pagination: buildPagination(page, limit, total) };
+      }
+
       default: {
         // Exhaustive guard: adding a new type forces a compile error here.
         const neverType: never = type;

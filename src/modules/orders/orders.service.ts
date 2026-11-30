@@ -187,7 +187,7 @@ export class OrdersService {
    * Fetches the order history for the authenticated buyer.
    */
   static async getUserOrders(buyerId: string) {
-    await this.expireStalePendingOrders().catch(() => {});
+    await this.expireStalePendingOrders().catch(() => { });
 
     return prisma.order.findMany({
       where: { buyerId },
@@ -229,7 +229,7 @@ export class OrdersService {
    * Fetches incoming orders received by the authenticated seller's store.
    */
   static async getSellerOrders(sellerUserId: string) {
-    await this.expireStalePendingOrders().catch(() => {});
+    await this.expireStalePendingOrders().catch(() => { });
 
     const store = await prisma.store.findFirst({
       where: { sellerProfile: { userId: sellerUserId } },
@@ -282,7 +282,7 @@ export class OrdersService {
     orderId: string,
     actor: { id: string; role: UserRole }
   ) {
-    await this.expireStalePendingOrders().catch(() => {});
+    await this.expireStalePendingOrders().catch(() => { });
     await this.assertCanAccessOrder(orderId, actor);
 
     return prisma.order.findUniqueOrThrow({
@@ -445,7 +445,7 @@ export class OrdersService {
             orderId: order.id,
           },
         })
-        .catch(() => {});
+        .catch(() => { });
     }
 
     return created;
@@ -455,7 +455,7 @@ export class OrdersService {
    * Checks out the buyer's persisted cart. A separate order is created for each seller.
    */
   static async createOrder(data: CheckoutData) {
-    await this.expireStalePendingOrders().catch(() => {});
+    await this.expireStalePendingOrders().catch(() => { });
 
     if (data.idempotencyKey) {
       const existing = await prisma.order.findMany({
@@ -735,11 +735,11 @@ export class OrdersService {
           cartId ??
           (data.cartItemIds && data.cartItemIds.length > 0
             ? (
-                await tx.cart.findUnique({
-                  where: { userId: data.buyerId },
-                  select: { id: true },
-                })
-              )?.id ?? null
+              await tx.cart.findUnique({
+                where: { userId: data.buyerId },
+                select: { id: true },
+              })
+            )?.id ?? null
             : null);
 
         if (targetCartId) {
@@ -839,6 +839,12 @@ export class OrdersService {
           "Payment session creation failed. The cart was kept for retry.",
           502
         );
+      }
+    }
+
+    if (data.paymentMethod === "CASH") {
+      for (const order of createdOrders) {
+        void PayMongoService.dispatchOrderReceiptEmail(order.id, "order_placed");
       }
     }
 
@@ -1046,7 +1052,7 @@ export class OrdersService {
       orderUpdateData.cancelledById = actor.id;
     }
 
-    return prisma.$transaction(async (tx) => {
+    const updatedOrder = await prisma.$transaction(async (tx) => {
       const changed = await tx.order.updateMany({
         where: { id: orderId, orderStatus: order.orderStatus },
         data: orderUpdateData,
@@ -1178,5 +1184,15 @@ export class OrdersService {
         include: orderDetails,
       });
     });
+
+    if (
+      status === "COMPLETED" &&
+      updatedOrder.payment?.method === "CASH" &&
+      updatedOrder.payment?.status === "PAID"
+    ) {
+      void PayMongoService.dispatchOrderReceiptEmail(updatedOrder.id, "payment_receipt");
+    }
+
+    return updatedOrder;
   }
 }

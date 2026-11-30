@@ -173,6 +173,25 @@ export class OrdersController {
   });
 
   /**
+   * POST /api/v1/orders/:id/verify-payment
+   * Queries PayMongo Checkout Session status and confirms payment + dispatches email receipt.
+   */
+  static verifyPayment = asyncHandler(async (req: Request, res: Response) => {
+    const result = await PayMongoService.verifyOrderPayment(
+      req.params.id as string,
+      {
+        id: req.user!.id,
+        role: req.user!.role,
+      }
+    );
+
+    res.status(200).json({
+      success: true,
+      data: result,
+    });
+  });
+
+  /**
    * GET /api/v1/orders/seller/paymongo-status
    * Checks the authenticated seller's PayMongo account status.
    */

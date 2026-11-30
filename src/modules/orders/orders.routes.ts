@@ -41,7 +41,12 @@ router.get(
   OrdersController.getOrderById
 );
 
-// 5. Order State Machine Transitions
+// 5. Order State Machine Transitions & PayMongo Verification
+router.post(
+  "/:id/verify-payment",
+  OrdersController.verifyPayment
+);
+
 router.patch(
   "/:id/status",
   validate(updateOrderStatusSchema),

@@ -1,7 +1,7 @@
 import { createHmac, timingSafeEqual } from "node:crypto";
 import type { Request, Response } from "express";
-import { prisma } from "../../config/db";
 import { env } from "../../config/env";
+import { PayMongoService } from "./paymongo.service";
 
 type PayMongoEvent = {
   data?: {
@@ -82,31 +82,17 @@ export async function handlePayMongoWebhook(req: Request, res: Response): Promis
   }
 
   try {
-    const order = await prisma.order.findFirst({
-      where: { orderNumber: referenceNumber, payment: { is: { paymongoCheckoutId: sessionId, status: "PENDING", method: "GCASH_PAYMONGO" } } },
-      select: { id: true },
+    const result = await PayMongoService.confirmPaidCheckoutSession({
+      sessionId,
+      referenceNumber,
+      paymentIntentId: session?.attributes?.payment_intent?.id ?? null,
+      rawPayload: JSON.parse(req.body.toString("utf8")),
     });
-    if (!order) {
-      res.status(200).json({ received: true, processed: false, duplicate: true });
-      return;
-    }
-
-    const processed = await prisma.$transaction(async (tx) => {
-      const orderChanged = await tx.order.updateMany({ where: { id: order.id, orderStatus: "PENDING_PAYMENT" }, data: { orderStatus: "PENDING_CONFIRMATION" } });
-      if (orderChanged.count !== 1) return false;
-      const paymentChanged = await tx.paymentTransaction.updateMany({
-        where: { orderId: order.id, status: "PENDING", paymongoCheckoutId: sessionId },
-        data: {
-          status: "PAID",
-          paidAt: new Date(),
-          paymongoPaymentIntentId: session?.attributes?.payment_intent?.id ?? null,
-          webhookPayload: JSON.parse(req.body.toString("utf8")),
-        },
-      });
-      if (paymentChanged.count !== 1) throw new Error("Payment was not pending during confirmation.");
-      return true;
+    res.status(200).json({
+      received: true,
+      processed: result.processed,
+      duplicate: result.duplicate,
     });
-    res.status(200).json({ received: true, processed });
   } catch (error) {
     console.error("[PayMongo Webhook] Processing error:", error);
     res.status(500).json({ received: true, processed: false });
