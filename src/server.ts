@@ -10,6 +10,7 @@ import paymongoWebhookRoutes from "./modules/orders/paymongo.routes";
 import authRoutes from "./modules/auth/auth.routes";             
 import marketplaceRoutes from "./modules/marketplace/marketplace.routes"; 
 import orderRoutes from "./modules/orders/orders.routes";         
+import conversationRoutes from "./modules/orders/conversations.routes";
 import adminRoutes from "./modules/admin/admin.routes";           
 import complaintRoutes from "./modules/admin/complaints.routes"; 
 import cartRoutes from "./modules/cart/cart.routes";
@@ -50,6 +51,7 @@ app.get("/health", (_req, res) => {
 app.use("/api/v1/auth", authRoutes);
 app.use("/api/v1/marketplace", marketplaceRoutes);
 app.use("/api/v1/orders", orderRoutes);
+app.use("/api/v1/conversations", conversationRoutes);
 app.use("/api/v1/admin", adminRoutes);
 app.use("/api/v1/complaints", complaintRoutes);
 app.use("/api/v1/cart", cartRoutes);

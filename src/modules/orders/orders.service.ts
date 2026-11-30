@@ -521,9 +521,18 @@ export class OrdersService {
 
     const order = await this.assertCanAccessOrder(orderId, actor);
 
+    const sellerUserId = order.store.sellerProfile?.userId;
+    if (!sellerUserId) throw new AppError("Seller account not found.", 404);
+    const conversation = await prisma.conversation.upsert({
+      where: { buyerId_sellerId: { buyerId: order.buyerId, sellerId: sellerUserId } },
+      create: { buyerId: order.buyerId, sellerId: sellerUserId },
+      update: {},
+    });
+
     const created = await prisma.orderMessage.create({
       data: {
         orderId,
+        conversationId: conversation.id,
         senderId,
         message: messageText,
       },
@@ -538,7 +547,6 @@ export class OrdersService {
       },
     });
 
-    const sellerUserId = order.store.sellerProfile?.userId;
     const recipientId =
       senderId === order.buyerId ? sellerUserId : order.buyerId;
     if (recipientId && recipientId !== senderId) {
@@ -799,6 +807,13 @@ export class OrdersService {
       const orders = [];
       for (const [storeId, items] of byStore) {
         const store = items[0].product.store;
+        const sellerId = store.sellerProfile?.userId;
+        if (!sellerId) throw new AppError("Seller account not found.", 404);
+        const conversation = await tx.conversation.upsert({
+          where: { buyerId_sellerId: { buyerId: data.buyerId, sellerId } },
+          create: { buyerId: data.buyerId, sellerId },
+          update: { updatedAt: now },
+        });
         const lines = items.map(({ product, quantity }) => ({
           productId: product.id,
           quantity,
@@ -828,6 +843,7 @@ export class OrdersService {
             orderNumber,
             buyerId: data.buyerId,
             storeId,
+            conversationId: conversation.id,
             deliveryMethod: data.deliveryMethod,
             paymentMethod: data.paymentMethod,
             campusBuilding: data.campusBuilding || null,
@@ -862,6 +878,9 @@ export class OrdersService {
             },
           },
           include: orderDetails,
+        });
+        await tx.conversationTicket.create({
+          data: { conversationId: conversation.id, orderId: order.id },
         });
 
         if (store.sellerProfile?.userId) {
