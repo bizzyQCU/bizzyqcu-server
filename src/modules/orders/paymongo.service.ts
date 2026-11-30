@@ -4,6 +4,7 @@ import { isPayMongoConfigured, paymongoClient } from "../../config/paymongo";
 import { prisma, UserRole } from "../../config/db";
 import { AppError } from "../../utils/AppError";
 import { AUDIT_ACTIONS, logAudit } from "../../utils/audit";
+import { InventoryService } from "../marketplace/inventory.service";
 import { sendOrderReceiptEmail } from "../../utils/email";
 
 type CheckoutLineItem = {
@@ -236,7 +237,15 @@ export class PayMongoService {
       },
       select: {
         id: true,
+        orderNumber: true,
+        buyerId: true,
         orderStatus: true,
+        store: {
+          select: {
+            name: true,
+            sellerProfile: { select: { userId: true } },
+          },
+        },
         payment: { select: { status: true } },
       },
     });
@@ -273,6 +282,56 @@ export class PayMongoService {
       if (paymentChanged.count !== 1) {
         throw new Error("Payment was not pending during confirmation.");
       }
+
+      await tx.orderStatusHistory.create({
+        data: {
+          orderId: existing.id,
+          fromStatus: "PENDING_PAYMENT",
+          toStatus: "PENDING_CONFIRMATION",
+          actorId: existing.buyerId,
+          actorRole: "BUYER",
+          reason: "GCash payment confirmed via PayMongo.",
+        },
+      });
+
+      await tx.notification.create({
+        data: {
+          userId: existing.buyerId,
+          type: "PAYMENT_PAID",
+          title: "Payment Confirmed",
+          message: `Your GCash payment for order #${existing.orderNumber} from ${existing.store.name} is confirmed and awaiting seller confirmation.`,
+          link: `/orders/${existing.id}`,
+          orderId: existing.id,
+        },
+      });
+
+      const sellerUserId = existing.store.sellerProfile?.userId;
+      if (sellerUserId && sellerUserId !== existing.buyerId) {
+        await tx.notification.create({
+          data: {
+            userId: sellerUserId,
+            type: "PAYMENT_PAID",
+            title: "Payment Received",
+            message: `Order #${existing.orderNumber} has been paid via GCash and is ready for confirmation.`,
+            link: `/seller/orders?orderId=${existing.id}`,
+            orderId: existing.id,
+          },
+        });
+      }
+
+      await logAudit(tx, {
+        actorId: existing.buyerId,
+        subsystem: "ORDERS",
+        action: AUDIT_ACTIONS.ORDER_STATUS_CHANGED,
+        targetId: existing.id,
+        details: {
+          orderNumber: existing.orderNumber,
+          fromStatus: "PENDING_PAYMENT",
+          toStatus: "PENDING_CONFIRMATION",
+          paymentMethod: "GCASH_PAYMONGO",
+          sessionId: params.sessionId,
+        },
+      });
 
       return true;
     });
@@ -388,11 +447,70 @@ export class PayMongoService {
     }
 
     if (session.attributes?.status === "expired") {
+      const now = new Date();
+      await prisma.$transaction(async (tx) => {
+        const expiredOrder = await tx.order.updateMany({
+          where: { id: order.id, orderStatus: "PENDING_PAYMENT" },
+          data: {
+            orderStatus: "EXPIRED",
+            cancelledAt: now,
+            cancellationReason: "PayMongo checkout session expired.",
+          },
+        });
+        if (expiredOrder.count !== 1) return;
+
+        await InventoryService.restoreOrderStock(tx, order.id);
+        await tx.paymentTransaction.updateMany({
+          where: { orderId: order.id, status: "PENDING" },
+          data: { status: "EXPIRED" },
+        });
+        await tx.orderStatusHistory.create({
+          data: {
+            orderId: order.id,
+            fromStatus: "PENDING_PAYMENT",
+            toStatus: "EXPIRED",
+            actorId: actor.id,
+            actorRole: actor.role,
+            reason: "PayMongo checkout session expired.",
+          },
+        });
+        await tx.notification.create({
+          data: {
+            userId: order.buyerId,
+            type: "ORDER_EXPIRED",
+            title: "Order Expired",
+            message: `Order #${order.orderNumber} expired because the PayMongo checkout session timed out.`,
+            link: `/orders/${order.id}`,
+            orderId: order.id,
+          },
+        });
+        await logAudit(tx, {
+          actorId: actor.id,
+          subsystem: "ORDERS",
+          action: AUDIT_ACTIONS.ORDER_EXPIRED,
+          targetId: order.id,
+          details: {
+            orderNumber: order.orderNumber,
+            sessionId: session.id,
+            triggeredBy: "ACTIVE_VERIFY_EXPIRED",
+          },
+        });
+      });
+
+      const refreshedOrder = await prisma.order.findUniqueOrThrow({
+        where: { id: order.id },
+        include: {
+          store: { select: { id: true, name: true, pickupLocation: true } },
+          items: true,
+          payment: true,
+        },
+      });
+
       return {
         verified: false,
         status: "EXPIRED" as const,
         alreadyConfirmed: false,
-        order,
+        order: refreshedOrder,
       };
     }
 
