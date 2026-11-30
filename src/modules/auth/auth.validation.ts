@@ -97,15 +97,6 @@ export const registerUserSchema = z.object({
     }),
 });
 
-export const registerSellerSchema = z.object({
-    body: z.object({
-        sellerType: SELLER_TYPE_ENUM,
-        supportingDocumentUrl: trustedDocumentUrl(
-            "Valid supporting document URL required (e.g., OJT endorsement, org recognition, or enrollment proof)"
-        ),
-    }),
-});
-
 export const resubmitUserVerificationSchema = z.object({
     body: z.object({
         qcuIdPhotoUrl: trustedDocumentUrl("Valid QCU ID photo URL required").optional(),
