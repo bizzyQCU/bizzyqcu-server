@@ -421,8 +421,10 @@ export class VerificationService {
         },
       });
 
-      // Cross-subsystem effect: seller approval unlocks the SELLER role so the
-      // owner can use Subsystem 2 (store/product) endpoints. Never demote ADMIN.
+      // Cross-subsystem effect: seller approval promotes the user to SELLER role so they can
+      // access Subsystem 2 (store/product) endpoints. Never demote ADMIN.
+      // Dual-role: SELLER accounts retain canPurchase access (BUYER + SELLER) on the server,
+      // and the client's buyer marketplace shell now allows SELLER role users to browse and shop.
       let rolePromoted = false;
       if (
         input.status === "VERIFIED" &&
