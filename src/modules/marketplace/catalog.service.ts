@@ -50,9 +50,12 @@ export class CatalogService {
           category: { select: { name: true, slug: true } },
           store: {
             select: {
+              id: true,
               name: true,
               slug: true,
               pickupLocation: true,
+              isOpen: true,
+              approvalStatus: true,
               sellerProfile: { select: { sellerType: true, isPaymongoVerified: true } },
             },
           },

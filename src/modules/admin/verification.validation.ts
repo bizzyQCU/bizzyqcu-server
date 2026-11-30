@@ -11,6 +11,7 @@ export type VerificationType = (typeof VERIFICATION_TYPES)[number];
 export const listVerificationsSchema = z.object({
   query: paginationSchema.extend({
     type: z.enum(VERIFICATION_TYPES).default("user"),
+    search: z.string().trim().min(1).optional(),
   }),
 });
 

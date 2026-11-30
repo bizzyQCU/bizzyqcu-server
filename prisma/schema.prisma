@@ -50,6 +50,9 @@ enum PaymentStatus {
   PAID
   FAILED
   CANCELLED
+  EXPIRED
+  PARTIALLY_REFUNDED
+  REFUNDED
 }
 
 enum OrderStatus {
@@ -60,6 +63,23 @@ enum OrderStatus {
   OUT_FOR_DELIVERY
   COMPLETED
   CANCELLED
+  REJECTED
+  EXPIRED
+  FAILED
+}
+
+enum RefundStatus {
+  REQUESTED
+  SELLER_APPROVED
+  SELLER_REJECTED
+  APPROVED
+  REJECTED
+  PROCESSED
+}
+
+enum RefundType {
+  FULL
+  PARTIAL
 }
 
 enum ComplaintStatus {
@@ -111,6 +131,8 @@ model User {
   sentMessages        OrderMessage[]
   complaintsFiled     Complaint[]        @relation("Complainant")
   auditLogs           AuditLog[]
+  refundRequests      RefundRequest[]    @relation("BuyerRefunds")
+  notifications       Notification[]
 }
 
 model PasskeyCredential {
@@ -171,12 +193,14 @@ model Store {
   lastProfileChange   DateTime?
   isOpen              Boolean            @default(true)
   approvalStatus      VerificationStatus @default(PENDING)
+  rejectionReason     String?
 
   createdAt           DateTime           @default(now())
   updatedAt           DateTime           @updatedAt
 
   products            Product[]
   orders              Order[]
+  refundRequests      RefundRequest[]
 }
 
 model Category {
@@ -253,6 +277,18 @@ model Order {
   campusRoomNumber    String?        // e.g., "Room 402"
   pickupInstructions  String?
   deliveryNotes       String?
+  buyerContactNumber  String?
+  idempotencyKey      String?
+  cancellationReason  String?
+  cancelledByRole     UserRole?
+  cancelledById       String?
+  expiresAt           DateTime?
+  confirmedAt         DateTime?
+  preparingAt         DateTime?
+  readyAt             DateTime?
+  outForDeliveryAt    DateTime?
+  completedAt         DateTime?
+  cancelledAt         DateTime?
 
   createdAt           DateTime       @default(now())
   updatedAt           DateTime       @updatedAt
@@ -261,6 +297,13 @@ model Order {
   payment             PaymentTransaction?
   messages            OrderMessage[]
   complaints          Complaint[]
+  statusHistory       OrderStatusHistory[]
+  refundRequests      RefundRequest[]
+  notifications       Notification[]
+
+  @@unique([idempotencyKey, storeId])
+  @@index([buyerId, idempotencyKey])
+  @@index([orderStatus, expiresAt])
 }
 
 model OrderItem {
@@ -280,18 +323,82 @@ model PaymentTransaction {
   orderId                 String        @unique
   order                   Order         @relation(fields: [orderId], references: [id], onDelete: Cascade)
   amount                  Decimal       @db.Decimal(10, 2)
+  refundedAmount          Decimal       @default(0) @db.Decimal(10, 2)
   method                  PaymentMethod
   status                  PaymentStatus @default(PENDING)
 
   // PayMongo Specific Fields (Null if CASH)
   paymongoCheckoutId      String?       @unique
   paymongoPaymentIntentId String?       @unique
+  checkoutUrl             String?
+  checkoutExpiresAt       DateTime?
   sellerSubAccountId      String?       // Where the split payment was routed
   webhookPayload          Json?         // Raw PayMongo confirmation log for Admin monitoring
   paidAt                  DateTime?
 
   createdAt               DateTime      @default(now())
   updatedAt               DateTime      @updatedAt
+}
+
+model OrderStatusHistory {
+  id         String       @id @default(uuid())
+  orderId    String
+  order      Order        @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  fromStatus OrderStatus?
+  toStatus   OrderStatus
+  actorId    String?
+  actorRole  UserRole?
+  reason     String?
+  createdAt  DateTime     @default(now())
+
+  @@index([orderId, createdAt])
+}
+
+model RefundRequest {
+  id               String       @id @default(uuid())
+  orderId          String
+  order            Order        @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  buyerId          String
+  buyer            User         @relation("BuyerRefunds", fields: [buyerId], references: [id])
+  storeId          String
+  store            Store        @relation(fields: [storeId], references: [id])
+  type             RefundType
+  requestedAmount  Decimal      @db.Decimal(10, 2)
+  approvedAmount   Decimal?     @db.Decimal(10, 2)
+  reasonCategory   String
+  description      String
+  evidenceUrls     String[]
+  status           RefundStatus @default(REQUESTED)
+  restoreStock     Boolean      @default(false)
+  sellerNote       String?
+  adminNote        String?
+  paymongoRefundId String?      @unique
+  resolvedById     String?
+  resolvedAt       DateTime?
+  createdAt        DateTime     @default(now())
+  updatedAt        DateTime     @updatedAt
+
+  @@index([orderId])
+  @@index([storeId, status])
+  @@index([buyerId, createdAt])
+}
+
+model Notification {
+  id        String    @id @default(uuid())
+  userId    String
+  user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  type      String    // ORDER_CREATED | PAYMENT_PAID | PAYMENT_FAILED | ORDER_STATUS | ORDER_CANCELLED | ORDER_EXPIRED | REFUND_UPDATE | ORDER_MESSAGE | VERIFICATION | LOW_STOCK
+  title     String
+  message   String
+  link      String?
+  orderId   String?
+  order     Order?    @relation(fields: [orderId], references: [id], onDelete: SetNull)
+  metadata  Json?
+  isRead    Boolean   @default(false)
+  readAt    DateTime?
+  createdAt DateTime  @default(now())
+
+  @@index([userId, isRead, createdAt])
 }
 
 model OrderMessage {

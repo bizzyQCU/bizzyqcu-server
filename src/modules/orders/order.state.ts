@@ -2,13 +2,16 @@ import { OrderStatus, DeliveryMethod, UserRole } from "../../config/db";
 import { AppError } from "../../utils/AppError";
 
 export const ORDER_TRANSITIONS: Record<OrderStatus, OrderStatus[]> = {
-  PENDING_PAYMENT: ["PENDING_CONFIRMATION", "CANCELLED"],
-  PENDING_CONFIRMATION: ["PREPARING", "CANCELLED"],
+  PENDING_PAYMENT: ["PENDING_CONFIRMATION", "CANCELLED", "EXPIRED", "FAILED"],
+  PENDING_CONFIRMATION: ["PREPARING", "REJECTED", "CANCELLED"],
   PREPARING: ["READY_FOR_PICKUP", "OUT_FOR_DELIVERY", "CANCELLED"],
   READY_FOR_PICKUP: ["COMPLETED", "CANCELLED"],
   OUT_FOR_DELIVERY: ["COMPLETED", "CANCELLED"],
   COMPLETED: [],
   CANCELLED: [],
+  REJECTED: [],
+  EXPIRED: [],
+  FAILED: [],
 };
 
 export const ROLE_ALLOWED_STATUSES: Record<UserRole, OrderStatus[]> = {
@@ -18,6 +21,7 @@ export const ROLE_ALLOWED_STATUSES: Record<UserRole, OrderStatus[]> = {
     "READY_FOR_PICKUP",
     "OUT_FOR_DELIVERY",
     "COMPLETED",
+    "REJECTED",
     "CANCELLED",
   ],
   ADMIN: [
@@ -27,7 +31,10 @@ export const ROLE_ALLOWED_STATUSES: Record<UserRole, OrderStatus[]> = {
     "READY_FOR_PICKUP",
     "OUT_FOR_DELIVERY",
     "COMPLETED",
+    "REJECTED",
     "CANCELLED",
+    "EXPIRED",
+    "FAILED",
   ],
 };
 
@@ -73,5 +80,11 @@ export function assertRoleCanSetStatus(
 }
 
 export function isTerminal(status: OrderStatus): boolean {
-  return status === "COMPLETED" || status === "CANCELLED";
+  return (
+    status === "COMPLETED" ||
+    status === "CANCELLED" ||
+    status === "REJECTED" ||
+    status === "EXPIRED" ||
+    status === "FAILED"
+  );
 }

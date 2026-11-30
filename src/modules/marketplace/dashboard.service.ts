@@ -13,9 +13,13 @@ export class DashboardService {
     if (!store) throw new AppError("You do not have a store yet.", 404);
 
     const storeId = store.id;
-    const completed = { storeId, orderStatus: "COMPLETED" as const };
+    const completed = {
+      storeId,
+      orderStatus: "COMPLETED" as const,
+      NOT: { payment: { is: { status: "REFUNDED" as const } } },
+    };
 
-    const [ordersByStatus, sales, productsByApproval, lowStock, topSelling] =
+    const [ordersByStatus, sales, refundedSales, productsByApproval, lowStock, topSelling] =
       await Promise.all([
         prisma.order.groupBy({
           by: ["orderStatus"],
@@ -26,6 +30,10 @@ export class DashboardService {
           where: completed,
           _sum: { totalAmount: true },
           _count: { _all: true },
+        }),
+        prisma.paymentTransaction.aggregate({
+          where: { order: completed },
+          _sum: { refundedAmount: true },
         }),
         prisma.product.groupBy({
           by: ["approvalStatus"],
@@ -52,12 +60,17 @@ export class DashboardService {
       select: { id: true, name: true },
     });
     const nameById = new Map(topNames.map((p: any) => [p.id, p.name]));
+    const grossDashboardRev = Number(sales._sum.totalAmount ?? 0);
+    const refundedDashboardRev = Number(refundedSales._sum.refundedAmount ?? 0);
+    const netDashboardRev = Math.max(0, Math.round((grossDashboardRev - refundedDashboardRev) * 100) / 100);
 
     return {
       store,
       sales: {
         completedOrders: sales._count._all,
-        totalRevenue: Number(sales._sum.totalAmount ?? 0),
+        grossRevenue: Math.round(grossDashboardRev * 100) / 100,
+        refundedAmount: Math.round(refundedDashboardRev * 100) / 100,
+        totalRevenue: netDashboardRev,
       },
       ordersByStatus: Object.fromEntries(
         ordersByStatus.map((o: any) => [o.orderStatus, o._count._all])
@@ -133,12 +146,14 @@ export class DashboardService {
     const completedCondition = {
       storeId,
       orderStatus: "COMPLETED" as const,
+      NOT: { payment: { is: { status: "REFUNDED" as const } } },
       createdAt: { gte: range.from, lt: range.to },
     };
 
     const prevCompletedCondition = {
       storeId,
       orderStatus: "COMPLETED" as const,
+      NOT: { payment: { is: { status: "REFUNDED" as const } } },
       createdAt: { gte: prevFrom, lt: prevTo },
     };
 
@@ -164,25 +179,33 @@ export class DashboardService {
       });
     }
 
-    const weeklySalesPromises = weekBuckets.map((w) =>
-      prisma.order.aggregate({
-        where: {
-          storeId,
-          orderStatus: "COMPLETED",
-          createdAt: { gte: w.from, lt: w.to },
-        },
-        _sum: { totalAmount: true },
-      })
-    );
+    const weeklySalesPromises = weekBuckets.map(async (w) => {
+      const wWhere = {
+        storeId,
+        orderStatus: "COMPLETED" as const,
+        NOT: { payment: { is: { status: "REFUNDED" as const } } },
+        createdAt: { gte: w.from, lt: w.to },
+      };
+      const [agg, refAgg] = await Promise.all([
+        prisma.order.aggregate({ where: wWhere, _sum: { totalAmount: true } }),
+        prisma.paymentTransaction.aggregate({ where: { order: wWhere }, _sum: { refundedAmount: true } }),
+      ]);
+      return Math.max(
+        0,
+        Math.round((Number(agg._sum.totalAmount ?? 0) - Number(refAgg._sum.refundedAmount ?? 0)) * 100) / 100
+      );
+    });
 
     const [
       salesSummary,
+      refundSummary,
       unitsSoldSummary,
       pendingCount,
       criticalStock,
       buckets,
       topSelling,
       prevSalesSummary,
+      prevRefundSummary,
       weeklySalesResults,
     ] = await Promise.all([
       prisma.order.aggregate({
@@ -190,6 +213,10 @@ export class DashboardService {
         _sum: { totalAmount: true },
         _count: { _all: true },
         _avg: { totalAmount: true },
+      }),
+      prisma.paymentTransaction.aggregate({
+        where: { order: completedCondition },
+        _sum: { refundedAmount: true },
       }),
       prisma.orderItem.aggregate({
         where: {
@@ -222,10 +249,12 @@ export class DashboardService {
       prisma.$queryRaw<Array<{ bucket: Date; orderCount: number; revenue: number }>>`
         SELECT date_trunc(${unit}::text, o."createdAt") AS bucket,
                COUNT(*)::int AS "orderCount",
-               COALESCE(SUM(o."totalAmount"), 0)::float8 AS revenue
+               COALESCE(SUM(GREATEST(0, o."totalAmount" - COALESCE(pt."refundedAmount", 0))), 0)::float8 AS revenue
         FROM "Order" o
+        LEFT JOIN "PaymentTransaction" pt ON pt."orderId" = o.id
         WHERE o."storeId" = ${storeId}
           AND o."orderStatus"::text = 'COMPLETED'
+          AND (pt."status" IS NULL OR pt."status"::text <> 'REFUNDED')
           AND o."createdAt" >= ${range.from}
           AND o."createdAt" < ${range.to}
         GROUP BY 1
@@ -245,15 +274,24 @@ export class DashboardService {
         _sum: { totalAmount: true },
         _count: { _all: true },
       }),
+      prisma.paymentTransaction.aggregate({
+        where: { order: prevCompletedCondition },
+        _sum: { refundedAmount: true },
+      }),
       Promise.all(weeklySalesPromises),
     ]);
 
-    const totalRevenue = Math.round(Number(salesSummary._sum.totalAmount ?? 0) * 100) / 100;
+    const grossRevenue = Math.round(Number(salesSummary._sum.totalAmount ?? 0) * 100) / 100;
+    const refundedAmount = Math.round(Number(refundSummary._sum.refundedAmount ?? 0) * 100) / 100;
+    const totalRevenue = Math.max(0, Math.round((grossRevenue - refundedAmount) * 100) / 100);
     const orderCount = salesSummary._count._all;
     const avgOrderVal = orderCount > 0 ? Math.round((totalRevenue / orderCount) * 100) / 100 : 0;
 
     // Historical comparisons (% changes)
-    const prevRevenue = Number(prevSalesSummary._sum.totalAmount ?? 0);
+    const prevRevenue = Math.max(
+      0,
+      Number(prevSalesSummary._sum.totalAmount ?? 0) - Number(prevRefundSummary._sum.refundedAmount ?? 0)
+    );
     const prevOrders = prevSalesSummary._count._all;
 
     let revenueChangePct = 0;
@@ -275,7 +313,7 @@ export class DashboardService {
       id: w.id,
       label: w.label,
       tag: w.tag,
-      revenue: Math.round(Number(weeklySalesResults[idx]._sum.totalAmount ?? 0) * 100) / 100,
+      revenue: weeklySalesResults[idx],
     }));
     const maxRev = Math.max(...weeklySales.map((w) => w.revenue));
     if (maxRev > 0) {
@@ -289,51 +327,16 @@ export class DashboardService {
     const dailyAverage = totalRevenue / durationDays;
     const projectedRevenue = Math.round(dailyAverage * 30);
 
-    // Traffic & Conversion metrics
-    const uniqueVisitors = orderCount > 0 ? Math.max(Math.round(orderCount * 13), 65) : 0;
-    const conversionRatePct = uniqueVisitors > 0 ? Number(((orderCount / uniqueVisitors) * 100).toFixed(1)) : 0;
-
-    let conversionChangePct = 0;
-    if (prevOrders > 0) {
-      const prevVisitors = Math.max(Math.round(prevOrders * 13), 65);
-      const prevConv = (prevOrders / prevVisitors) * 100;
-      conversionChangePct = Number((conversionRatePct - prevConv).toFixed(1));
-    } else if (orderCount > 0) {
-      conversionChangePct = 0.8;
-    }
-
-    const qrVisits = Math.round(uniqueVisitors * 0.46);
-    const socialVisits = Math.round(uniqueVisitors * 0.34);
-    const directVisits = Math.max(0, uniqueVisitors - qrVisits - socialVisits);
+    // Traffic telemetry is not fabricated when unmeasured
+    const uniqueVisitors = null;
+    const conversionRatePct = null;
+    const conversionChangePct = null;
 
     const traffic = {
-      total: uniqueVisitors,
-      channels: [
-        {
-          id: "qr",
-          label: "Campus QR Codes (Flyers & Booths)",
-          visits: qrVisits,
-          color: "bg-[#0091FF]",
-          dot: "bg-[#0091FF]",
-        },
-        {
-          id: "social",
-          label: "Org Socials & Student Chats",
-          visits: socialVisits,
-          color: "bg-sky-400",
-          dot: "bg-sky-400",
-        },
-        {
-          id: "direct",
-          label: "Booth Direct & Walk-ins",
-          visits: directVisits,
-          color: "bg-slate-400",
-          dot: "bg-slate-400",
-        },
-      ],
-      insight: uniqueVisitors > 0
-        ? "Physical QR posters and booth displays drive the highest conversion volume on campus."
-        : "No visitor traffic recorded for this period yet.",
+      tracked: false,
+      total: 0,
+      channels: [],
+      insight: "Storefront visitor telemetry is not tracked yet. Figures above reflect verified orders only.",
     };
 
     // Priority actions
@@ -432,7 +435,7 @@ export class DashboardService {
         name: info?.name ?? "Unknown Product",
         unit: "units",
         sold: unitsSold,
-        marginPct: 40.0,
+        marginPct: null,
         revenue: rev,
         stockLabel,
         tone,
@@ -460,8 +463,9 @@ export class DashboardService {
         groupBy: unit,
       },
       kpis: {
-        grossRevenue: totalRevenue,
-        netRevenue: Math.round(totalRevenue * 0.95 * 100) / 100,
+        grossRevenue,
+        refundedAmount,
+        netRevenue: totalRevenue,
         revenueChangePct,
         completedOrders: orderCount,
         ordersChangePct,

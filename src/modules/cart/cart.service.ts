@@ -27,6 +27,11 @@ export class CartService {
                     pickupLocation: true,
                     isOpen: true,
                     approvalStatus: true,
+                    sellerProfile: {
+                      select: {
+                        isPaymongoVerified: true,
+                      },
+                    },
                   },
                 },
               },
@@ -59,6 +64,11 @@ export class CartService {
                       pickupLocation: true,
                       isOpen: true,
                       approvalStatus: true,
+                      sellerProfile: {
+                        select: {
+                          isPaymongoVerified: true,
+                        },
+                      },
                     },
                   },
                 },
@@ -147,12 +157,35 @@ export class CartService {
       where: { id: cartItemId },
       include: {
         cart: true,
-        product: { select: { id: true, name: true, stockQuantity: true, isAvailable: true } },
+        product: {
+          select: {
+            id: true,
+            name: true,
+            stockQuantity: true,
+            isAvailable: true,
+            approvalStatus: true,
+            store: {
+              select: {
+                isOpen: true,
+                approvalStatus: true,
+              },
+            },
+          },
+        },
       },
     });
 
     if (!cartItem || cartItem.cart.userId !== userId) {
       throw new AppError("Cart item not found or unauthorized.", 404);
+    }
+
+    if (
+      !cartItem.product.isAvailable ||
+      cartItem.product.approvalStatus !== "VERIFIED" ||
+      !cartItem.product.store.isOpen ||
+      cartItem.product.store.approvalStatus !== "VERIFIED"
+    ) {
+      throw new AppError("This product is currently unavailable for purchase.", 400);
     }
 
     if (quantity > cartItem.product.stockQuantity) {

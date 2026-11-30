@@ -206,6 +206,11 @@ export class MarketplaceService {
         approvalStatus: "PENDING",
         rejectionReason: null,
       },
+      include: {
+        category: {
+          select: { id: true, name: true, slug: true },
+        },
+      },
     });
   }
 

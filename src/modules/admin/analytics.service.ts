@@ -86,9 +86,10 @@ function resolveRange(from?: string, to?: string): DateRange {
   return { from: new Date(fromMs), to: new Date(toMs) };
 }
 
-/** Only COMPLETED orders count as sales; CANCELLED/PENDING are excluded. */
+/** Only COMPLETED non-fully-refunded orders count as sales. */
 const completedInRange = (range: DateRange): Prisma.OrderWhereInput => ({
   orderStatus: "COMPLETED",
+  NOT: { payment: { is: { status: "REFUNDED" } } },
   createdAt: { gte: range.from, lt: range.to },
 });
 
@@ -99,20 +100,27 @@ export class AnalyticsService {
   static async getSales(query: SalesAnalyticsQuery) {
     const range = resolveRange(query.from, query.to);
     const unit = query.groupBy; // whitelisted by Zod: day | week | month
+    const completedWhere = completedInRange(range);
 
-    const [summary, buckets] = await Promise.all([
+    const [summary, refundSummary, buckets] = await Promise.all([
       prisma.order.aggregate({
-        where: completedInRange(range),
+        where: completedWhere,
         _count: { _all: true },
         _sum: { totalAmount: true },
         _avg: { totalAmount: true },
       }),
+      prisma.paymentTransaction.aggregate({
+        where: { order: completedWhere },
+        _sum: { refundedAmount: true },
+      }),
       prisma.$queryRaw<SalesBucketRow[]>`
         SELECT date_trunc(${unit}::text, o."createdAt") AS bucket,
                COUNT(*)::int AS "orderCount",
-               COALESCE(SUM(o."totalAmount"), 0)::float8 AS revenue
+               COALESCE(SUM(GREATEST(0, o."totalAmount" - COALESCE(pt."refundedAmount", 0))), 0)::float8 AS revenue
         FROM "Order" o
+        LEFT JOIN "PaymentTransaction" pt ON pt."orderId" = o.id
         WHERE o."orderStatus"::text = 'COMPLETED'
+          AND (pt."status" IS NULL OR pt."status"::text <> 'REFUNDED')
           AND o."createdAt" >= ${range.from}
           AND o."createdAt" < ${range.to}
         GROUP BY 1
@@ -120,16 +128,19 @@ export class AnalyticsService {
       `,
     ]);
 
-    const totalRevenue = Number(summary._sum.totalAmount ?? 0);
+    const grossRevenue = Number(summary._sum.totalAmount ?? 0);
+    const refundedAmount = Number(refundSummary._sum.refundedAmount ?? 0);
+    const totalRevenue = Math.max(0, grossRevenue - refundedAmount);
     const orderCount = summary._count._all;
 
     return {
       range: { from: range.from, to: range.to, groupBy: unit, timezone: "UTC" },
       summary: {
+        grossRevenue: round2(grossRevenue),
+        refundedAmount: round2(refundedAmount),
         totalRevenue: round2(totalRevenue),
         orderCount,
         averageOrderValue: round2(orderCount === 0 ? 0 : totalRevenue / orderCount),
-        // Kept for parity with the Prisma aggregate; identical to the computed AOV.
         averageOrderValueFromDb: round2(Number(summary._avg.totalAmount ?? 0)),
       },
       series: (buckets as SalesBucketRow[]).map((row: SalesBucketRow) => ({
@@ -152,7 +163,7 @@ export class AnalyticsService {
       createdAt: { gte: range.from, lt: range.to },
     } satisfies Prisma.OrderWhereInput;
 
-    const [stores, grouped, topProductRows] = await Promise.all([
+    const [stores, grouped, completedStoreRows, topProductRows] = await Promise.all([
       prisma.store.findMany({
         select: {
           id: true,
@@ -167,8 +178,19 @@ export class AnalyticsService {
         by: ["storeId", "orderStatus"],
         where,
         _count: { _all: true },
-        _sum: { totalAmount: true },
       }),
+      prisma.$queryRaw<Array<{ storeId: string; completedOrders: number; netRevenue: number }>>`
+        SELECT o."storeId",
+               COUNT(*)::int AS "completedOrders",
+               COALESCE(SUM(GREATEST(0, o."totalAmount" - COALESCE(pt."refundedAmount", 0))), 0)::float8 AS "netRevenue"
+        FROM "Order" o
+        LEFT JOIN "PaymentTransaction" pt ON pt."orderId" = o.id
+        WHERE o."orderStatus"::text = 'COMPLETED'
+          AND (pt."status" IS NULL OR pt."status"::text <> 'REFUNDED')
+          AND o."createdAt" >= ${range.from}
+          AND o."createdAt" < ${range.to}
+        GROUP BY o."storeId"
+      `,
       prisma.$queryRaw<StoreTopProductRow[]>`
         SELECT ranked."storeId",
                ranked."productId",
@@ -186,7 +208,9 @@ export class AnalyticsService {
                  ) AS rn
           FROM "OrderItem" oi
           JOIN "Order" o ON o.id = oi."orderId"
+          LEFT JOIN "PaymentTransaction" pt ON pt."orderId" = o.id
           WHERE o."orderStatus"::text = 'COMPLETED'
+            AND (pt."status" IS NULL OR pt."status"::text <> 'REFUNDED')
             AND o."createdAt" >= ${range.from}
             AND o."createdAt" < ${range.to}
           GROUP BY o."storeId", oi."productId"
@@ -211,13 +235,18 @@ export class AnalyticsService {
         ({ totalOrders: 0, completedOrders: 0, cancelledOrders: 0, completedRevenue: 0 } as Metrics);
 
       current.totalOrders += row._count._all;
-      if (row.orderStatus === "COMPLETED") {
-        current.completedOrders += row._count._all;
-        current.completedRevenue += Number(row._sum.totalAmount ?? 0);
-      }
-      if (row.orderStatus === "CANCELLED") {
+      if (row.orderStatus === "CANCELLED" || row.orderStatus === "REJECTED" || row.orderStatus === "EXPIRED") {
         current.cancelledOrders += row._count._all;
       }
+      metricsByStore.set(row.storeId, current);
+    }
+
+    for (const row of completedStoreRows) {
+      const current =
+        metricsByStore.get(row.storeId) ??
+        ({ totalOrders: 0, completedOrders: 0, cancelledOrders: 0, completedRevenue: 0 } as Metrics);
+      current.completedOrders = Number(row.completedOrders);
+      current.completedRevenue = Number(row.netRevenue);
       metricsByStore.set(row.storeId, current);
     }
 
@@ -318,9 +347,11 @@ export class AnalyticsService {
                COALESCE(SUM(oi."subtotal"), 0)::float8 AS revenue
         FROM "OrderItem" oi
         JOIN "Order" o ON o.id = oi."orderId"
+        LEFT JOIN "PaymentTransaction" pt ON pt."orderId" = o.id
         JOIN "Product" p ON p.id = oi."productId"
         JOIN "Category" c ON c.id = p."categoryId"
         WHERE o."orderStatus"::text = 'COMPLETED'
+          AND (pt."status" IS NULL OR pt."status"::text <> 'REFUNDED')
           AND o."createdAt" >= ${range.from}
           AND o."createdAt" < ${range.to}
         GROUP BY c."id", c."name", c."slug"
@@ -348,9 +379,11 @@ export class AnalyticsService {
       prisma.$queryRaw<HourRow[]>`
         SELECT EXTRACT(HOUR FROM (o."createdAt" AT TIME ZONE 'UTC' AT TIME ZONE ${MANILA_TZ}::text))::int AS "hour",
                COUNT(*)::int AS "orderCount",
-               COALESCE(SUM(o."totalAmount"), 0)::float8 AS revenue
+               COALESCE(SUM(GREATEST(0, o."totalAmount" - COALESCE(pt."refundedAmount", 0))), 0)::float8 AS revenue
         FROM "Order" o
+        LEFT JOIN "PaymentTransaction" pt ON pt."orderId" = o.id
         WHERE o."orderStatus"::text = 'COMPLETED'
+          AND (pt."status" IS NULL OR pt."status"::text <> 'REFUNDED')
           AND o."createdAt" >= ${range.from}
           AND o."createdAt" < ${range.to}
         GROUP BY 1

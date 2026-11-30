@@ -1,5 +1,6 @@
 import { Request, Response } from "express";
 import { asyncHandler } from "../../utils/asyncHandler";
+import { requestIp } from "../../utils/audit";
 import { OrdersService } from "./orders.service";
 import { PayMongoService } from "./paymongo.service";
 
@@ -69,9 +70,16 @@ export class OrdersController {
    * Checks out the buyer's cart and generates orders (and PayMongo sessions if GCash).
    */
   static createOrder = asyncHandler(async (req: Request, res: Response) => {
+    const headerKey =
+      typeof req.headers["idempotency-key"] === "string"
+        ? req.headers["idempotency-key"].trim()
+        : undefined;
+
     const order = await OrdersService.createOrder({
       ...req.body,
       buyerId: req.user!.id,
+      idempotencyKey: req.body.idempotencyKey || headerKey || undefined,
+      ipAddress: requestIp(req.ip),
     });
 
     res.status(201).json({
@@ -92,7 +100,9 @@ export class OrdersController {
       {
         id: req.user!.id,
         role: req.user!.role,
-      }
+      },
+      req.body.reason,
+      requestIp(req.ip)
     );
 
     res.status(200).json({

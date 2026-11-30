@@ -1,12 +1,14 @@
 import { randomUUID } from "node:crypto";
 import {
   prisma,
+  Prisma,
   DeliveryMethod,
   PaymentMethod,
   OrderStatus,
   UserRole,
 } from "../../config/db";
 import { AppError } from "../../utils/AppError";
+import { AUDIT_ACTIONS, logAudit } from "../../utils/audit";
 import { InventoryService } from "../marketplace/inventory.service";
 import {
   assertRoleCanSetStatus,
@@ -23,14 +25,37 @@ type CheckoutData = {
   campusRoomNumber?: string;
   pickupInstructions?: string;
   deliveryNotes?: string;
+  buyerContactNumber?: string;
+  idempotencyKey?: string;
+  ipAddress?: string | null;
   items?: Array<{ productId: string; quantity: number }>;
+  cartItemIds?: string[];
   storeId?: string;
 };
+
+const PENDING_PAYMENT_WINDOW_MS = 30 * 60 * 1000;
+
+function normalizeContactNumber(raw?: string | null): string | null {
+  if (!raw) return null;
+  let digits = raw.replace(/\D/g, "");
+  if (digits.startsWith("63") && digits.length >= 12) {
+    digits = digits.slice(2);
+  } else if (digits.startsWith("09") && digits.length >= 11) {
+    digits = digits.slice(1);
+  }
+  if (digits.length === 10 && digits.startsWith("9")) {
+    return `+63 ${digits.slice(0, 3)} ${digits.slice(3, 6)} ${digits.slice(6, 10)}`;
+  }
+  const trimmed = raw.trim();
+  return trimmed || null;
+}
 
 const orderDetails = {
   items: true,
   payment: true,
   store: { select: { id: true, name: true, pickupLocation: true } },
+  statusHistory: { orderBy: { createdAt: "asc" as const } },
+  refundRequests: { orderBy: { createdAt: "desc" as const } },
 } as const;
 
 export class OrdersService {
@@ -77,9 +102,93 @@ export class OrdersService {
   }
 
   /**
+   * Automatically expires abandoned PENDING_PAYMENT orders past their 30-minute window
+   * and restores reserved inventory.
+   */
+  static async expireStalePendingOrders() {
+    const now = new Date();
+    const fallbackCutoff = new Date(now.getTime() - PENDING_PAYMENT_WINDOW_MS);
+
+    const staleOrders = await prisma.order.findMany({
+      where: {
+        orderStatus: "PENDING_PAYMENT",
+        payment: { is: { status: "PENDING" } },
+        OR: [
+          { expiresAt: { lt: now } },
+          { expiresAt: null, createdAt: { lt: fallbackCutoff } },
+        ],
+      },
+      select: {
+        id: true,
+        orderNumber: true,
+        buyerId: true,
+      },
+      take: 50,
+    });
+
+    for (const stale of staleOrders) {
+      await prisma.$transaction(async (tx) => {
+        const payment = await tx.paymentTransaction.findUnique({
+          where: { orderId: stale.id },
+          select: { status: true },
+        });
+        if (!payment || payment.status !== "PENDING") return;
+
+        const changed = await tx.order.updateMany({
+          where: { id: stale.id, orderStatus: "PENDING_PAYMENT" },
+          data: {
+            orderStatus: "EXPIRED",
+            cancelledAt: now,
+            cancellationReason: "Payment window expired automatically.",
+          },
+        });
+        if (changed.count !== 1) return;
+
+        await InventoryService.restoreOrderStock(tx, stale.id);
+        await tx.paymentTransaction.updateMany({
+          where: { orderId: stale.id, status: "PENDING" },
+          data: { status: "EXPIRED" },
+        });
+        await tx.orderStatusHistory.create({
+          data: {
+            orderId: stale.id,
+            fromStatus: "PENDING_PAYMENT",
+            toStatus: "EXPIRED",
+            actorId: null,
+            actorRole: null,
+            reason: "Payment window expired automatically.",
+          },
+        });
+        await tx.notification.create({
+          data: {
+            userId: stale.buyerId,
+            type: "ORDER_EXPIRED",
+            title: "Order Expired",
+            message: `Order #${stale.orderNumber} expired because payment was not completed within 30 minutes.`,
+            link: `/orders/${stale.id}`,
+            orderId: stale.id,
+          },
+        });
+        await logAudit(tx, {
+          actorId: stale.buyerId,
+          subsystem: "ORDERS",
+          action: AUDIT_ACTIONS.ORDER_EXPIRED,
+          targetId: stale.id,
+          details: {
+            orderNumber: stale.orderNumber,
+            triggeredBy: "SYSTEM_AUTO_EXPIRY",
+          },
+        });
+      });
+    }
+  }
+
+  /**
    * Fetches the order history for the authenticated buyer.
    */
   static async getUserOrders(buyerId: string) {
+    await this.expireStalePendingOrders().catch(() => {});
+
     return prisma.order.findMany({
       where: { buyerId },
       include: {
@@ -89,11 +198,25 @@ export class OrdersService {
           select: {
             id: true,
             amount: true,
+            refundedAmount: true,
             method: true,
             status: true,
+            paymongoCheckoutId: true,
+            paymongoPaymentIntentId: true,
+            checkoutUrl: true,
+            checkoutExpiresAt: true,
             paidAt: true,
             createdAt: true,
             updatedAt: true,
+          },
+        },
+        refundRequests: {
+          select: {
+            id: true,
+            status: true,
+            type: true,
+            requestedAmount: true,
+            approvedAmount: true,
           },
         },
         _count: { select: { messages: true } },
@@ -106,6 +229,8 @@ export class OrdersService {
    * Fetches incoming orders received by the authenticated seller's store.
    */
   static async getSellerOrders(sellerUserId: string) {
+    await this.expireStalePendingOrders().catch(() => {});
+
     const store = await prisma.store.findFirst({
       where: { sellerProfile: { userId: sellerUserId } },
       select: { id: true, name: true },
@@ -124,6 +249,7 @@ export class OrdersService {
             fullName: true,
             email: true,
             qcuIdNumber: true,
+            contactNumber: true,
           },
         },
         items: true,
@@ -131,13 +257,18 @@ export class OrdersService {
           select: {
             id: true,
             amount: true,
+            refundedAmount: true,
             method: true,
             status: true,
+            paymongoCheckoutId: true,
+            paymongoPaymentIntentId: true,
             paidAt: true,
             createdAt: true,
             updatedAt: true,
           },
         },
+        statusHistory: { orderBy: { createdAt: "asc" } },
+        refundRequests: { orderBy: { createdAt: "desc" } },
         _count: { select: { messages: true } },
       },
       orderBy: { createdAt: "desc" },
@@ -151,6 +282,7 @@ export class OrdersService {
     orderId: string,
     actor: { id: string; role: UserRole }
   ) {
+    await this.expireStalePendingOrders().catch(() => {});
     await this.assertCanAccessOrder(orderId, actor);
 
     return prisma.order.findUniqueOrThrow({
@@ -171,6 +303,7 @@ export class OrdersService {
             email: true,
             qcuIdNumber: true,
             memberType: true,
+            contactNumber: true,
           },
         },
         items: true,
@@ -178,13 +311,20 @@ export class OrdersService {
           select: {
             id: true,
             amount: true,
+            refundedAmount: true,
             method: true,
             status: true,
+            paymongoCheckoutId: true,
+            paymongoPaymentIntentId: true,
+            checkoutUrl: true,
+            checkoutExpiresAt: true,
             paidAt: true,
             createdAt: true,
             updatedAt: true,
           },
         },
+        statusHistory: { orderBy: { createdAt: "asc" } },
+        refundRequests: { orderBy: { createdAt: "desc" } },
         messages: {
           include: {
             sender: {
@@ -267,9 +407,9 @@ export class OrdersService {
     messageText: string,
     actor: { id: string; role: UserRole }
   ) {
-    await this.assertCanAccessOrder(orderId, actor);
+    const order = await this.assertCanAccessOrder(orderId, actor);
 
-    return prisma.orderMessage.create({
+    const created = await prisma.orderMessage.create({
       data: {
         orderId,
         senderId,
@@ -285,18 +425,71 @@ export class OrdersService {
         },
       },
     });
+
+    const sellerUserId = order.store.sellerProfile?.userId;
+    const recipientId =
+      senderId === order.buyerId ? sellerUserId : order.buyerId;
+    if (recipientId && recipientId !== senderId) {
+      const link =
+        recipientId === order.buyerId
+          ? `/orders/${order.id}`
+          : `/seller/messages?orderId=${order.id}`;
+      await prisma.notification
+        .create({
+          data: {
+            userId: recipientId,
+            type: "ORDER_MESSAGE",
+            title: `New Message on #${order.orderNumber}`,
+            message: `${created.sender.fullName}: ${messageText.slice(0, 120)}`,
+            link,
+            orderId: order.id,
+          },
+        })
+        .catch(() => {});
+    }
+
+    return created;
   }
 
   /**
    * Checks out the buyer's persisted cart. A separate order is created for each seller.
    */
   static async createOrder(data: CheckoutData) {
+    await this.expireStalePendingOrders().catch(() => {});
+
+    if (data.idempotencyKey) {
+      const existing = await prisma.order.findMany({
+        where: { buyerId: data.buyerId, idempotencyKey: data.idempotencyKey },
+        include: orderDetails,
+        orderBy: { createdAt: "asc" },
+      });
+      if (existing.length > 0) {
+        return { orders: existing, deduplicated: true };
+      }
+    }
+
     if (this.activeCheckouts.has(data.buyerId)) {
       throw new AppError("A checkout is already in progress for this cart.", 409);
     }
     this.activeCheckouts.add(data.buyerId);
     try {
       return await this.createOrderFromCart(data);
+    } catch (error) {
+      if (
+        error instanceof Prisma.PrismaClientKnownRequestError &&
+        error.code === "P2002" &&
+        data.idempotencyKey
+      ) {
+        const existing = await prisma.order.findMany({
+          where: { buyerId: data.buyerId, idempotencyKey: data.idempotencyKey },
+          include: orderDetails,
+          orderBy: { createdAt: "asc" },
+        });
+        if (existing.length > 0) {
+          return { orders: existing, deduplicated: true };
+        }
+      }
+      throw error;
     } finally {
       this.activeCheckouts.delete(data.buyerId);
     }
@@ -430,6 +623,13 @@ export class OrdersService {
     }
 
     // Perform atomic transaction: deduct stock, create orders and payments
+    const now = new Date();
+    const pendingExpiry =
+      data.paymentMethod === "GCASH_PAYMONGO"
+        ? new Date(now.getTime() + PENDING_PAYMENT_WINDOW_MS)
+        : null;
+    const normalizedContact = normalizeContactNumber(data.buyerContactNumber);
+
     const createdOrders = await prisma.$transaction(async (tx) => {
       const orders = [];
       for (const [storeId, items] of byStore) {
@@ -448,6 +648,10 @@ export class OrdersService {
           .toISOString()
           .slice(0, 10)
           .replace(/-/g, "")}-${randomUUID().slice(0, 8).toUpperCase()}`;
+        const initialStatus: OrderStatus =
+          data.paymentMethod === "GCASH_PAYMONGO"
+            ? "PENDING_PAYMENT"
+            : "PENDING_CONFIRMATION";
 
         await InventoryService.deductStock(
           tx,
@@ -465,11 +669,11 @@ export class OrdersService {
             campusRoomNumber: data.campusRoomNumber || null,
             pickupInstructions: data.pickupInstructions || null,
             deliveryNotes: data.deliveryNotes || null,
+            buyerContactNumber: normalizedContact,
+            idempotencyKey: data.idempotencyKey || null,
+            expiresAt: pendingExpiry,
             totalAmount,
-            orderStatus:
-              data.paymentMethod === "GCASH_PAYMONGO"
-                ? "PENDING_PAYMENT"
-                : "PENDING_CONFIRMATION",
+            orderStatus: initialStatus,
             items: { create: lines },
             payment: {
               create: {
@@ -482,22 +686,81 @@ export class OrdersService {
                     : null,
               },
             },
+            statusHistory: {
+              create: {
+                fromStatus: null,
+                toStatus: initialStatus,
+                actorId: data.buyerId,
+                actorRole: "BUYER",
+                reason: "Order placed",
+              },
+            },
           },
           include: orderDetails,
         });
+
+        if (store.sellerProfile?.userId) {
+          await tx.notification.create({
+            data: {
+              userId: store.sellerProfile.userId,
+              type: "ORDER_CREATED",
+              title: "New Campus Order",
+              message: `New order #${orderNumber} placed for ${store.name}.`,
+              link: `/seller/orders?orderId=${order.id}`,
+              orderId: order.id,
+            },
+          });
+        }
+
+        await logAudit(tx, {
+          actorId: data.buyerId,
+          subsystem: "ORDERS",
+          action: AUDIT_ACTIONS.ORDER_CREATED,
+          targetId: order.id,
+          ipAddress: data.ipAddress ?? null,
+          details: {
+            orderNumber,
+            storeId,
+            totalAmount,
+            paymentMethod: data.paymentMethod,
+            deliveryMethod: data.deliveryMethod,
+          },
+        });
+
         orders.push(order);
       }
 
-      if (data.paymentMethod === "CASH" && !isDirectCheckout && cartId) {
-        // Clear checked-out items from cart
-        await tx.cartItem.deleteMany({
-          where: {
-            cartId,
-            OR: checkoutItems.map((item) => ({
-              ...(item.id ? { id: item.id } : { productId: item.productId }),
-            })),
-          },
-        });
+      if (data.paymentMethod === "CASH") {
+        const targetCartId =
+          cartId ??
+          (data.cartItemIds && data.cartItemIds.length > 0
+            ? (
+                await tx.cart.findUnique({
+                  where: { userId: data.buyerId },
+                  select: { id: true },
+                })
+              )?.id ?? null
+            : null);
+
+        if (targetCartId) {
+          if (data.cartItemIds && data.cartItemIds.length > 0) {
+            await tx.cartItem.deleteMany({
+              where: {
+                cartId: targetCartId,
+                id: { in: data.cartItemIds },
+              },
+            });
+          } else if (!isDirectCheckout) {
+            await tx.cartItem.deleteMany({
+              where: {
+                cartId: targetCartId,
+                OR: checkoutItems.map((item) => ({
+                  ...(item.id ? { id: item.id } : { productId: item.productId }),
+                })),
+              },
+            });
+          }
+        }
       }
       return orders;
     });
@@ -524,7 +787,11 @@ export class OrdersService {
 
             await prisma.paymentTransaction.update({
               where: { orderId: order.id },
-              data: { paymongoCheckoutId: session.checkoutSessionId },
+              data: {
+                paymongoCheckoutId: session.checkoutSessionId,
+                checkoutUrl: session.checkoutUrl,
+                checkoutExpiresAt: new Date(Date.now() + PENDING_PAYMENT_WINDOW_MS),
+              },
             });
 
             return { ...order, checkoutUrl: session.checkoutUrl };
@@ -613,9 +880,18 @@ export class OrdersService {
         });
         if (!payment || payment.status !== "PENDING") return;
 
+        const reasonText =
+          paymentStatus === "FAILED"
+            ? "Payment session creation failed."
+            : "Unpaid order cancelled.";
+
         const changed = await tx.order.updateMany({
           where: { id: orderId, orderStatus: "PENDING_PAYMENT" },
-          data: { orderStatus: "CANCELLED" },
+          data: {
+            orderStatus: paymentStatus,
+            cancelledAt: new Date(),
+            cancellationReason: reasonText,
+          },
         });
         if (changed.count !== 1) return;
 
@@ -624,24 +900,46 @@ export class OrdersService {
           where: { orderId, status: "PENDING" },
           data: { status: paymentStatus },
         });
+        await tx.orderStatusHistory.create({
+          data: {
+            orderId,
+            fromStatus: "PENDING_PAYMENT",
+            toStatus: paymentStatus,
+            reason: reasonText,
+          },
+        });
       });
     }
   }
 
   /**
-   * Updates an order's status with delivery method and role constraints.
+   * Updates an order's status with delivery method, role, and reason constraints.
    */
   static async updateStatus(
     orderId: string,
     status: OrderStatus,
-    actor: { id: string; role: UserRole }
+    actor: { id: string; role: UserRole },
+    reason?: string,
+    ipAddress?: string | null
   ) {
     const order = await prisma.order.findUnique({
       where: { id: orderId },
       include: {
-        store: { select: { sellerProfile: { select: { userId: true } } } },
+        store: {
+          select: {
+            id: true,
+            name: true,
+            sellerProfile: { select: { userId: true } },
+          },
+        },
         payment: {
-          select: { status: true, method: true, paymongoCheckoutId: true },
+          select: {
+            id: true,
+            amount: true,
+            status: true,
+            method: true,
+            paymongoCheckoutId: true,
+          },
         },
       },
     });
@@ -650,22 +948,25 @@ export class OrdersService {
 
     const isOrderBuyer = order.buyerId === actor.id;
     const isStoreSeller = order.store.sellerProfile?.userId === actor.id;
+    let effectiveRole: UserRole;
 
     // Determine the contextual role of the actor for this specific order
     if (actor.role === "ADMIN") {
+      effectiveRole = "ADMIN";
       assertRoleCanSetStatus("ADMIN", status);
     } else if (isStoreSeller) {
-      // Only the store owner can perform seller fulfillment actions
+      effectiveRole = "SELLER";
       assertRoleCanSetStatus("SELLER", status);
     } else if (isOrderBuyer) {
-      // Even if user has a SELLER account, they are strictly a customer on this order
+      effectiveRole = "BUYER";
       assertRoleCanSetStatus("BUYER", status);
       if (
         status !== "CANCELLED" ||
-        !["PENDING_PAYMENT", "PENDING_CONFIRMATION"].includes(order.orderStatus)
+        !["PENDING_PAYMENT", "PENDING_CONFIRMATION"].includes(order.orderStatus) ||
+        order.payment?.status === "PAID"
       ) {
         throw new AppError(
-          "Buyers may only cancel their own orders awaiting payment or confirmation.",
+          "Buyers may only cancel their own unpaid orders awaiting payment or confirmation.",
           403
         );
       }
@@ -676,12 +977,20 @@ export class OrdersService {
       );
     }
 
+    const trimmedReason = reason?.trim() || "";
+    if ((status === "CANCELLED" || status === "REJECTED") && trimmedReason.length < 5) {
+      throw new AppError(
+        "A cancellation or rejection reason of at least 5 characters is required.",
+        400
+      );
+    }
+
     assertValidTransition(order.orderStatus, status, order.deliveryMethod);
 
     if (
       order.payment?.method === "GCASH_PAYMONGO" &&
       order.payment.status !== "PAID" &&
-      status !== "CANCELLED"
+      !["CANCELLED", "REJECTED", "EXPIRED", "FAILED"].includes(status)
     ) {
       throw new AppError(
         "GCash payment must be confirmed before order fulfillment.",
@@ -689,55 +998,184 @@ export class OrdersService {
       );
     }
 
-    if (status === "CANCELLED" && order.payment?.status === "PAID") {
-      throw new AppError(
-        "Paid orders require an approved dispute or refund process before cancellation.",
-        409
-      );
-    }
-
-    if (
-      status === "CANCELLED" &&
-      order.payment?.method === "GCASH_PAYMONGO" &&
-      order.payment.status === "PENDING"
-    ) {
-      if (!order.payment.paymongoCheckoutId) {
+    const isCancelOrReject = status === "CANCELLED" || status === "REJECTED";
+    if (isCancelOrReject && order.payment?.status === "PAID") {
+      const canSellerCancelPaid =
+        effectiveRole === "SELLER" &&
+        ["PENDING_CONFIRMATION", "PREPARING"].includes(order.orderStatus);
+      if (effectiveRole !== "ADMIN" && !canSellerCancelPaid) {
         throw new AppError(
-          "Payment session is not ready to be cancelled.",
+          "Paid orders already ready or in transit require Admin mediation or a refund request.",
           409
         );
       }
+    }
+
+    if (
+      isCancelOrReject &&
+      order.payment?.method === "GCASH_PAYMONGO" &&
+      order.payment.status === "PENDING" &&
+      order.payment.paymongoCheckoutId &&
+      env.PAYMONGO_SECRET_KEY
+    ) {
       await PayMongoService.expireCheckoutSession(
         order.payment.paymongoCheckoutId
       );
     }
 
+    const now = new Date();
+    const orderUpdateData: Prisma.OrderUpdateManyMutationInput = {
+      orderStatus: status,
+    };
+
+    if (status === "PENDING_CONFIRMATION") {
+      orderUpdateData.confirmedAt = order.confirmedAt ?? now;
+    } else if (status === "PREPARING") {
+      orderUpdateData.confirmedAt = order.confirmedAt ?? now;
+      orderUpdateData.preparingAt = now;
+    } else if (status === "READY_FOR_PICKUP") {
+      orderUpdateData.readyAt = now;
+    } else if (status === "OUT_FOR_DELIVERY") {
+      orderUpdateData.outForDeliveryAt = now;
+    } else if (status === "COMPLETED") {
+      orderUpdateData.completedAt = now;
+    } else if (status === "CANCELLED" || status === "REJECTED" || status === "EXPIRED") {
+      orderUpdateData.cancelledAt = now;
+      orderUpdateData.cancellationReason = trimmedReason || null;
+      orderUpdateData.cancelledByRole = effectiveRole;
+      orderUpdateData.cancelledById = actor.id;
+    }
+
     return prisma.$transaction(async (tx) => {
       const changed = await tx.order.updateMany({
         where: { id: orderId, orderStatus: order.orderStatus },
-        data: { orderStatus: status },
+        data: orderUpdateData,
       });
 
       if (changed.count !== 1) {
         throw new AppError("Order status changed concurrently. Refresh and try again.", 409);
       }
 
-      if (status === "CANCELLED") {
+      let refundedOnCancel = false;
+      if (isCancelOrReject) {
+        await InventoryService.restoreOrderStock(tx, orderId);
+
+        if (order.payment?.status === "PAID") {
+          refundedOnCancel = true;
+          await tx.refundRequest.create({
+            data: {
+              orderId,
+              buyerId: order.buyerId,
+              storeId: order.storeId,
+              type: "FULL",
+              requestedAmount: order.payment.amount,
+              approvedAmount: order.payment.amount,
+              reasonCategory:
+                status === "REJECTED" ? "SELLER_REJECTED_ORDER" : "ORDER_CANCELLED",
+              description: trimmedReason,
+              evidenceUrls: [],
+              status: "PROCESSED",
+              restoreStock: true,
+              sellerNote: effectiveRole === "SELLER" ? trimmedReason : null,
+              adminNote: effectiveRole === "ADMIN" ? trimmedReason : null,
+              resolvedById: actor.id,
+              resolvedAt: now,
+            },
+          });
+
+          await tx.paymentTransaction.updateMany({
+            where: { orderId, status: "PAID" },
+            data: {
+              status: "REFUNDED",
+              refundedAmount: order.payment.amount,
+            },
+          });
+        } else if (order.payment?.status === "PENDING") {
+          await tx.paymentTransaction.updateMany({
+            where: { orderId, status: "PENDING" },
+            data: { status: "CANCELLED" },
+          });
+        }
+      } else if (status === "EXPIRED" || status === "FAILED") {
         await InventoryService.restoreOrderStock(tx, orderId);
         await tx.paymentTransaction.updateMany({
           where: { orderId, status: "PENDING" },
-          data: { status: "CANCELLED" },
+          data: { status },
         });
       } else if (status === "COMPLETED") {
         await tx.paymentTransaction.updateMany({
           where: { orderId, status: "PENDING", method: "CASH" },
-          data: { status: "PAID", paidAt: new Date() },
+          data: { status: "PAID", paidAt: now },
         });
       }
 
+      await tx.orderStatusHistory.create({
+        data: {
+          orderId,
+          fromStatus: order.orderStatus,
+          toStatus: status,
+          actorId: actor.id,
+          actorRole: effectiveRole,
+          reason: trimmedReason || null,
+        },
+      });
+
+      const sellerUserId = order.store.sellerProfile?.userId;
+      if (effectiveRole === "BUYER" && sellerUserId && sellerUserId !== actor.id) {
+        await tx.notification.create({
+          data: {
+            userId: sellerUserId,
+            type: isCancelOrReject ? "ORDER_CANCELLED" : "ORDER_STATUS",
+            title: isCancelOrReject ? "Order Cancelled by Buyer" : "Order Updated",
+            message: `Order #${order.orderNumber} was ${status.toLowerCase().replace(/_/g, " ")} by the buyer.${trimmedReason ? ` Reason: ${trimmedReason}` : ""}`,
+            link: `/seller/orders?orderId=${order.id}`,
+            orderId: order.id,
+          },
+        });
+      } else if (effectiveRole !== "BUYER" && order.buyerId !== actor.id) {
+        await tx.notification.create({
+          data: {
+            userId: order.buyerId,
+            type: isCancelOrReject ? "ORDER_CANCELLED" : "ORDER_STATUS",
+            title:
+              status === "REJECTED"
+                ? "Order Declined by Seller"
+                : status === "CANCELLED"
+                  ? "Order Cancelled"
+                  : `Order ${status.replace(/_/g, " ")}`,
+            message: `Order #${order.orderNumber} from ${order.store.name} is now ${status.toLowerCase().replace(/_/g, " ")}.${trimmedReason ? ` Reason: ${trimmedReason}` : ""}${refundedOnCancel ? " A full refund record has been issued." : ""}`,
+            link: `/orders/${order.id}`,
+            orderId: order.id,
+          },
+        });
+      }
+
+      await logAudit(tx, {
+        actorId: actor.id,
+        subsystem: "ORDERS",
+        action:
+          status === "REJECTED"
+            ? AUDIT_ACTIONS.ORDER_REJECTED
+            : status === "CANCELLED"
+              ? AUDIT_ACTIONS.ORDER_CANCELLED
+              : status === "EXPIRED"
+                ? AUDIT_ACTIONS.ORDER_EXPIRED
+                : AUDIT_ACTIONS.ORDER_STATUS_CHANGED,
+        targetId: orderId,
+        ipAddress: ipAddress ?? null,
+        details: {
+          orderNumber: order.orderNumber,
+          fromStatus: order.orderStatus,
+          toStatus: status,
+          actorRole: effectiveRole,
+          reason: trimmedReason || null,
+          refundedOnCancel,
+        },
+      });
+
       return tx.order.findUniqueOrThrow({
         where: { id: orderId },
-        include: { items: true, payment: true, store: true },
+        include: orderDetails,
       });
     });
   }

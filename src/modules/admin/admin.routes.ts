@@ -3,6 +3,11 @@ import { AdminController } from "./admin.controller";
 import { VerificationController } from "./verification.controller";
 import { AnalyticsController } from "./analytics.controller";
 import { DisputesController } from "./disputes.controller";
+import { RefundsController } from "../refunds/refunds.controller";
+import {
+  listRefundsSchema,
+  adminResolveSchema,
+} from "../refunds/refunds.validation";
 import { validate } from "../../middlewares/validate.middleware";
 import { requireAuth } from "../../middlewares/auth.middleware";
 import { isAdmin } from "../../middlewares/rbac.middleware";
@@ -179,6 +184,24 @@ router.patch(
   "/complaints/:complaintId",
   validate(resolveComplaintSchema),
   AdminController.resolveComplaint
+);
+
+// ---------------------------------------------------------------------------
+// Refunds Management (Phase 7)
+// ---------------------------------------------------------------------------
+
+/** GET /api/v1/admin/refunds - List all refund requests */
+router.get(
+  "/refunds",
+  validate(listRefundsSchema),
+  RefundsController.listAdmin
+);
+
+/** PATCH /api/v1/admin/refunds/:id/resolve - Approve/process or reject refund request */
+router.patch(
+  "/refunds/:id/resolve",
+  validate(adminResolveSchema),
+  RefundsController.adminResolve
 );
 
 // ---------------------------------------------------------------------------

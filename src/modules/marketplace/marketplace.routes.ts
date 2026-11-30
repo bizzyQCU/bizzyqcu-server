@@ -7,6 +7,7 @@ import {
   createStoreSchema,
   updateStoreSchema,
   storeIdSchema,
+  listPublicStoresSchema,
   productIdSchema,
   updateProductSchema,
   sellerProductsQuerySchema,
@@ -53,6 +54,13 @@ router.delete(
   "/stores/me",
   ...sellerAccess,
   StoreController.deleteMyStore
+);
+
+// Public: List verified stores (paginated)
+router.get(
+  "/stores",
+  validate(listPublicStoresSchema),
+  StoreController.listPublicStores
 );
 
 // Public: Get store profile by ID or slug

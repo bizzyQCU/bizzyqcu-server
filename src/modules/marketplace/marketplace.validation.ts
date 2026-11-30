@@ -44,6 +44,19 @@ export const storeIdSchema = z.object({
   }),
 });
 
+export const listPublicStoresSchema = z.object({
+  query: z.object({
+    search: z.string().trim().min(1).optional(),
+    categoryId: z.string().uuid("Invalid category ID").optional(),
+    sellerType: z
+      .enum(["STUDENT_ENTERPRISE", "RECOGNIZED_ORGANIZATION", "INDEPENDENT_SELLER"])
+      .optional(),
+    sort: z.enum(["newest", "name_asc"]).default("newest"),
+    page: z.coerce.number().int().positive().default(1),
+    limit: z.coerce.number().int().positive().max(50).default(12),
+  }),
+});
+
 // ==========================================
 // PRODUCT LISTING CRUD VALIDATION
 // ==========================================

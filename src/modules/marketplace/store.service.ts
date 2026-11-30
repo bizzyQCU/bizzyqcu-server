@@ -1,5 +1,14 @@
-import { prisma } from "../../config/db";
+import { prisma, Prisma, SellerType } from "../../config/db";
 import { AppError } from "../../utils/AppError";
+
+export type PublicStoresQuery = {
+  search?: string;
+  categoryId?: string;
+  sellerType?: SellerType;
+  sort?: "newest" | "name_asc";
+  page: number;
+  limit: number;
+};
 
 type CreateStoreData = {
   name: string;
@@ -185,13 +194,109 @@ export class StoreService {
     return store;
   }
 
+  // Public: List verified stores with pagination and filtering
+  static async listPublicStores(q: PublicStoresQuery) {
+    const page = q.page && q.page > 0 ? Number(q.page) : 1;
+    const limit = q.limit && q.limit > 0 ? Math.min(50, Number(q.limit)) : 12;
+
+    const where: Prisma.StoreWhereInput = {
+      approvalStatus: "VERIFIED",
+      ...(q.sellerType ? { sellerProfile: { sellerType: q.sellerType } } : {}),
+      ...(q.categoryId
+        ? {
+            products: {
+              some: {
+                approvalStatus: "VERIFIED",
+                isAvailable: true,
+                categoryId: q.categoryId,
+              },
+            },
+          }
+        : {}),
+      ...(q.search
+        ? {
+            OR: [
+              { name: { contains: q.search, mode: "insensitive" } },
+              { description: { contains: q.search, mode: "insensitive" } },
+              { pickupLocation: { contains: q.search, mode: "insensitive" } },
+            ],
+          }
+        : {}),
+    };
+
+    const [stores, total] = await Promise.all([
+      prisma.store.findMany({
+        where,
+        orderBy: q.sort === "name_asc" ? { name: "asc" } : { createdAt: "desc" },
+        skip: (page - 1) * limit,
+        take: limit,
+        include: {
+          sellerProfile: {
+            select: {
+              sellerType: true,
+              isPaymongoVerified: true,
+            },
+          },
+          products: {
+            where: {
+              approvalStatus: "VERIFIED",
+              isAvailable: true,
+            },
+            select: {
+              id: true,
+              price: true,
+              stockQuantity: true,
+              category: { select: { id: true, name: true, slug: true } },
+            },
+          },
+        },
+      }),
+      prisma.store.count({ where }),
+    ]);
+
+    const items = stores.map((store) => {
+      const prices = store.products
+        .map((p) => Number(p.price))
+        .filter((price) => Number.isFinite(price) && price > 0);
+      const categories = Array.from(
+        new Set(store.products.map((p) => p.category?.name).filter(Boolean))
+      );
+
+      return {
+        id: store.id,
+        name: store.name,
+        slug: store.slug,
+        description: store.description,
+        logoUrl: store.logoUrl,
+        bannerUrl: store.bannerUrl,
+        pickupLocation: store.pickupLocation,
+        isOpen: store.isOpen,
+        approvalStatus: store.approvalStatus,
+        sellerProfile: store.sellerProfile,
+        productCount: store.products.length,
+        minPrice: prices.length > 0 ? Math.min(...prices) : 0,
+        categories,
+      };
+    });
+
+    return {
+      items,
+      pagination: {
+        page,
+        limit,
+        total,
+        totalPages: Math.max(1, Math.ceil(total / limit)),
+      },
+    };
+  }
+
   // Update the authenticated seller's store profile
   static async updateMyStore(userId: string, data: UpdateStoreData) {
     const store = await prisma.store.findFirst({
       where: {
         sellerProfile: { userId },
       },
-      select: { id: true, name: true },
+      select: { id: true, name: true, approvalStatus: true },
     });
 
     if (!store) {
@@ -199,6 +304,19 @@ export class StoreService {
     }
 
     const updateData: any = { ...data };
+
+    const updatesProfileFields = [
+      "name",
+      "description",
+      "logoUrl",
+      "bannerUrl",
+      "pickupLocation",
+    ].some((key) => (data as Record<string, unknown>)[key] !== undefined);
+
+    if (store.approvalStatus === "REJECTED" && updatesProfileFields) {
+      updateData.approvalStatus = "PENDING";
+      updateData.rejectionReason = null;
+    }
 
     if (data.name && data.name !== store.name) {
       const existingName = await prisma.store.findUnique({

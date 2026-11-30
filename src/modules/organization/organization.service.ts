@@ -75,6 +75,11 @@ export class OrganizationService {
       location: store?.pickupLocation || null,
       bio: store?.description || null,
       logoUrl: store?.logoUrl || null,
+      bannerUrl: store?.bannerUrl || null,
+      storeId: store?.id || null,
+      isOpen: store?.isOpen ?? true,
+      approvalStatus: store?.approvalStatus || null,
+      rejectionReason: store?.rejectionReason || null,
       cooldowns: {
         email: user.lastEmailChange,
         contact: user.lastContactChange || store?.lastContactChange,

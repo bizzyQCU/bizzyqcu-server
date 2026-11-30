@@ -53,13 +53,26 @@ export class VerificationService {
     type: VerificationType;
     page: number;
     limit: number;
+    search?: string;
   }) {
     const { type, page, limit } = input;
+    const search = input.search?.trim();
     const { skip, take } = skipTake(page, limit);
 
     switch (type) {
       case "user": {
-        const where: Prisma.UserWhereInput = { verificationStatus: "PENDING" };
+        const where: Prisma.UserWhereInput = {
+          verificationStatus: "PENDING",
+          ...(search
+            ? {
+                OR: [
+                  { fullName: { contains: search, mode: "insensitive" } },
+                  { qcuIdNumber: { contains: search, mode: "insensitive" } },
+                  { email: { contains: search, mode: "insensitive" } },
+                ],
+              }
+            : {}),
+        };
         const [items, total] = await Promise.all([
           prisma.user.findMany({
             where,
@@ -84,6 +97,16 @@ export class VerificationService {
       case "seller": {
         const where: Prisma.SellerProfileWhereInput = {
           verificationStatus: "PENDING",
+          ...(search
+            ? {
+                OR: [
+                  { user: { fullName: { contains: search, mode: "insensitive" } } },
+                  { user: { qcuIdNumber: { contains: search, mode: "insensitive" } } },
+                  { user: { email: { contains: search, mode: "insensitive" } } },
+                  { store: { name: { contains: search, mode: "insensitive" } } },
+                ],
+              }
+            : {}),
         };
         const [items, total] = await Promise.all([
           prisma.sellerProfile.findMany({
@@ -121,7 +144,19 @@ export class VerificationService {
       }
 
       case "store": {
-        const where: Prisma.StoreWhereInput = { approvalStatus: "PENDING" };
+        const where: Prisma.StoreWhereInput = {
+          approvalStatus: "PENDING",
+          ...(search
+            ? {
+                OR: [
+                  { name: { contains: search, mode: "insensitive" } },
+                  { description: { contains: search, mode: "insensitive" } },
+                  { pickupLocation: { contains: search, mode: "insensitive" } },
+                  { sellerProfile: { user: { fullName: { contains: search, mode: "insensitive" } } } },
+                ],
+              }
+            : {}),
+        };
         const [items, total] = await Promise.all([
           prisma.store.findMany({
             where,
@@ -161,7 +196,19 @@ export class VerificationService {
       }
 
       case "product": {
-        const where: Prisma.ProductWhereInput = { approvalStatus: "PENDING" };
+        const where: Prisma.ProductWhereInput = {
+          approvalStatus: "PENDING",
+          ...(search
+            ? {
+                OR: [
+                  { name: { contains: search, mode: "insensitive" } },
+                  { description: { contains: search, mode: "insensitive" } },
+                  { store: { name: { contains: search, mode: "insensitive" } } },
+                  { category: { name: { contains: search, mode: "insensitive" } } },
+                ],
+              }
+            : {}),
+        };
         const [items, total] = await Promise.all([
           prisma.product.findMany({
             where,
@@ -453,16 +500,18 @@ export class VerificationService {
     }
 
     return prisma.$transaction(async (tx: any) => {
-      // NOTE: Store has no rejectionReason column (schema is locked), so the
-      // reason is preserved in the audit log details instead.
       const updated = await tx.store.update({
         where: { id: storeId },
-        data: { approvalStatus: input.status },
+        data: {
+          approvalStatus: input.status,
+          rejectionReason: input.status === "REJECTED" ? input.rejectionReason ?? null : null,
+        },
         select: {
           id: true,
           name: true,
           slug: true,
           approvalStatus: true,
+          rejectionReason: true,
           updatedAt: true,
         },
       });

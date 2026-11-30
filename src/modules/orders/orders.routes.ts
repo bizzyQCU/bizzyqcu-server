@@ -1,5 +1,7 @@
 import { Router } from "express";
 import { OrdersController } from "./orders.controller";
+import { RefundsController } from "../refunds/refunds.controller";
+import { createRefundSchema } from "../refunds/refunds.validation";
 import { validate } from "../../middlewares/validate.middleware";
 import {
   createOrderSchema,
@@ -57,6 +59,14 @@ router.post(
   "/:id/messages",
   validate(createOrderMessageSchema),
   OrdersController.createOrderMessage
+);
+
+// 6b. Buyer Refund Request
+router.post(
+  "/:id/refunds",
+  canPurchase,
+  validate(createRefundSchema),
+  RefundsController.create
 );
 
 // 7. Seller PayMongo Sub-Account Onboarding & Status
