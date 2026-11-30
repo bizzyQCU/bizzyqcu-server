@@ -1,5 +1,6 @@
 import { prisma } from "../../config/db";
 import { AppError } from "../../utils/AppError";
+import { AUDIT_ACTIONS, logAudit } from "../../utils/audit";
 import { hashPassword, comparePassword } from "../../utils/password";
 
 const SEVEN_DAYS_MS = 7 * 24 * 60 * 60 * 1000; // 604,800,000 ms
@@ -80,6 +81,9 @@ export class OrganizationService {
       isOpen: store?.isOpen ?? true,
       approvalStatus: store?.approvalStatus || null,
       rejectionReason: store?.rejectionReason || null,
+      userVerificationStatus: user.verificationStatus,
+      sellerVerificationStatus: user.sellerProfile?.verificationStatus || null,
+      sellerRejectionReason: user.sellerProfile?.rejectionReason || null,
       cooldowns: {
         email: user.lastEmailChange,
         contact: user.lastContactChange || store?.lastContactChange,
@@ -92,10 +96,9 @@ export class OrganizationService {
   }
 
   /**
-   * Update organization profile with 7-day cooldown and validation checks.
-   * Supports both:
-   * 1. Single-field update: { field: "contact", value: "09123456789" }
-   * 2. Full object update: { name, location, bio, email, contactNumber }
+   * Update organization / seller profile with 7-day cooldown and validation checks.
+   * Any modification to seller account or store profile fields automatically
+   * requires administrator verification before taking public effect.
    */
   static async updateProfile(userId: string, body: any) {
     const user = await prisma.user.findUnique({
@@ -111,262 +114,262 @@ export class OrganizationService {
       throw new AppError("User not found.", 404);
     }
 
-    let store = user.sellerProfile?.store;
+    let store = user.sellerProfile?.store || null;
+    const isSingleField = Boolean(body.field);
+    const singleFieldKey = isSingleField ? String(body.field).toLowerCase().trim() : null;
 
-    // Handle single field payload: { field, value }
-    if (body.field) {
-      const field = String(body.field).toLowerCase().trim();
-      const value = typeof body.value === "string" ? body.value.trim() : body.value;
-
-      switch (field) {
-        case "contact": {
-          // Validation: digits only, starts with 09, exactly 11 digits
-          if (!value || typeof value !== "string" || !/^09\d{9}$/.test(value)) {
-            throw new AppError(
-              "Contact number must be exactly 11 digits, numbers only, and start with 09.",
-              400
-            );
-          }
-
-          // 7-day cooldown check
-          this.checkCooldown(user.lastContactChange, "contact");
-
-          const now = new Date();
-          await prisma.user.update({
-            where: { id: userId },
-            data: {
-              contactNumber: value,
-              lastContactChange: now,
-            },
-          });
-
-          if (store) {
-            await prisma.store.update({
-              where: { id: store.id },
-              data: {
-                contactNumber: value,
-                lastContactChange: now,
-              },
-            });
-          }
-
-          return {
-            message: "Contact number updated successfully.",
-            field: "contact",
-            value,
-          };
-        }
-
-        case "email": {
-          const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-          if (!value || !emailRegex.test(value)) {
-            throw new AppError("A valid email address is required.", 400);
-          }
-
-          // 7-day cooldown check
-          this.checkCooldown(user.lastEmailChange, "email");
-
-          const existing = await prisma.user.findFirst({
-            where: { email: value, NOT: { id: userId } },
-            select: { id: true },
-          });
-
-          if (existing) {
-            throw new AppError("This email address is already in use.", 409);
-          }
-
-          await prisma.user.update({
-            where: { id: userId },
-            data: {
-              email: value,
-              lastEmailChange: new Date(),
-            },
-          });
-
-          return {
-            message: "Email address updated successfully.",
-            field: "email",
-            value,
-          };
-        }
-
-        case "name": {
-          if (!value || value.length < 3) {
-            throw new AppError("Organization name must be at least 3 characters.", 400);
-          }
-
-          if (store) {
-            this.checkCooldown(store.lastNameChange, "name");
-
-            const existingName = await prisma.store.findUnique({
-              where: { name: value },
-              select: { id: true },
-            });
-
-            if (existingName && existingName.id !== store.id) {
-              throw new AppError("This organization name is already taken.", 409);
-            }
-
-            const slug = await this.generateUniqueSlug(value, store.id);
-
-            store = await prisma.store.update({
-              where: { id: store.id },
-              data: {
-                name: value,
-                slug,
-                lastNameChange: new Date(),
-                lastProfileChange: new Date(),
-              },
-            });
-          }
-
-          return {
-            message: "Organization name updated successfully.",
-            field: "name",
-            value,
-          };
-        }
-
-        case "location": {
-          if (!value || value.length < 1) {
-            throw new AppError("Campus location cannot be empty.", 400);
-          }
-
-          if (store) {
-            this.checkCooldown(store.lastLocationChange, "location");
-
-            store = await prisma.store.update({
-              where: { id: store.id },
-              data: {
-                pickupLocation: value,
-                lastLocationChange: new Date(),
-                lastProfileChange: new Date(),
-              },
-            });
-          }
-
-          return {
-            message: "Campus location updated successfully.",
-            field: "location",
-            value,
-          };
-        }
-
-        case "bio": {
-          if (!value || value.length < 10) {
-            throw new AppError("Short bio must be at least 10 characters.", 400);
-          }
-
-          if (store) {
-            this.checkCooldown(store.lastBioChange, "bio");
-
-            store = await prisma.store.update({
-              where: { id: store.id },
-              data: {
-                description: value,
-                lastBioChange: new Date(),
-                lastProfileChange: new Date(),
-              },
-            });
-          }
-
-          return {
-            message: "Short bio updated successfully.",
-            field: "bio",
-            value,
-          };
-        }
-
-        default:
-          throw new AppError(`Unknown field: ${body.field}`, 400);
-      }
+    if (
+      singleFieldKey &&
+      !["contact", "email", "name", "location", "bio"].includes(singleFieldKey)
+    ) {
+      throw new AppError(`Unknown field: ${body.field}`, 400);
     }
 
-    // Handle multi-field object update: { name, location, bio, email, contactNumber }
+    const rawContact =
+      singleFieldKey === "contact" ? body.value : body.contactNumber ?? body.contact;
+    const rawEmail = singleFieldKey === "email" ? body.value : body.email;
+    const rawName = singleFieldKey === "name" ? body.value : body.name;
+    const rawLocation = singleFieldKey === "location" ? body.value : body.location;
+    const rawBio = singleFieldKey === "bio" ? body.value : body.bio;
+
     const now = new Date();
     const updateUserData: any = {};
     const updateStoreData: any = {};
+    const accountChangedFields: string[] = [];
+    const storeChangedFields: string[] = [];
 
-    if (body.contactNumber || body.contact) {
-      const contactVal = (body.contactNumber || body.contact).trim();
+    if (rawContact !== undefined) {
+      const contactVal = typeof rawContact === "string" ? rawContact.trim() : "";
       if (!/^09\d{9}$/.test(contactVal)) {
         throw new AppError(
           "Contact number must be exactly 11 digits, numbers only, and start with 09.",
           400
         );
       }
-      this.checkCooldown(user.lastContactChange, "contact");
-      updateUserData.contactNumber = contactVal;
-      updateUserData.lastContactChange = now;
-      updateStoreData.contactNumber = contactVal;
-      updateStoreData.lastContactChange = now;
+      const currentContact = (user.contactNumber || store?.contactNumber || "").trim();
+      if (contactVal !== currentContact) {
+        this.checkCooldown(user.lastContactChange, "contact");
+        updateUserData.contactNumber = contactVal;
+        updateUserData.lastContactChange = now;
+        if (store) {
+          updateStoreData.contactNumber = contactVal;
+          updateStoreData.lastContactChange = now;
+        }
+        accountChangedFields.push("contactNumber");
+      }
     }
 
-    if (body.email) {
-      const emailVal = body.email.trim();
+    if (rawEmail !== undefined) {
+      const emailVal = typeof rawEmail === "string" ? rawEmail.trim().toLowerCase() : "";
       const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-      if (!emailRegex.test(emailVal)) {
+      if (!emailVal || !emailRegex.test(emailVal)) {
         throw new AppError("A valid email address is required.", 400);
       }
-      this.checkCooldown(user.lastEmailChange, "email");
-      const existing = await prisma.user.findFirst({
-        where: { email: emailVal, NOT: { id: userId } },
-        select: { id: true },
-      });
-      if (existing) {
-        throw new AppError("This email address is already in use.", 409);
+      if (emailVal !== user.email.toLowerCase()) {
+        this.checkCooldown(user.lastEmailChange, "email");
+        const existing = await prisma.user.findFirst({
+          where: { email: { equals: emailVal, mode: "insensitive" }, NOT: { id: userId } },
+          select: { id: true },
+        });
+        if (existing) {
+          throw new AppError("This email address is already in use.", 409);
+        }
+        updateUserData.email = emailVal;
+        updateUserData.lastEmailChange = now;
+        accountChangedFields.push("email");
       }
-      updateUserData.email = emailVal;
-      updateUserData.lastEmailChange = now;
+    }
+
+    const nameVal = rawName !== undefined ? String(rawName).trim() : undefined;
+    const locationVal = rawLocation !== undefined ? String(rawLocation).trim() : undefined;
+    const bioVal = rawBio !== undefined ? String(rawBio).trim() : undefined;
+
+    if (nameVal !== undefined && nameVal.length < 3) {
+      throw new AppError("Organization name must be at least 3 characters.", 400);
+    }
+    if (locationVal !== undefined && locationVal.length < 1) {
+      throw new AppError("Campus location cannot be empty.", 400);
+    }
+    if (bioVal !== undefined && bioVal.length < 10) {
+      throw new AppError("Short bio must be at least 10 characters.", 400);
     }
 
     if (store) {
-      if (body.name) {
-        const nameVal = body.name.trim();
-        if (nameVal.length < 3) {
-          throw new AppError("Organization name must be at least 3 characters.", 400);
+      if (nameVal !== undefined) {
+        if (nameVal !== store.name) {
+          this.checkCooldown(store.lastNameChange, "name");
+          const existingName = await prisma.store.findUnique({
+            where: { name: nameVal },
+            select: { id: true },
+          });
+          if (existingName && existingName.id !== store.id) {
+            throw new AppError("This organization name is already taken.", 409);
+          }
+          updateStoreData.name = nameVal;
+          updateStoreData.slug = await this.generateUniqueSlug(nameVal, store.id);
+          updateStoreData.lastNameChange = now;
+          storeChangedFields.push("name");
+        } else if (store.approvalStatus === "REJECTED") {
+          storeChangedFields.push("name");
         }
-        this.checkCooldown(store.lastNameChange, "name");
-        updateStoreData.name = nameVal;
-        updateStoreData.slug = await this.generateUniqueSlug(nameVal, store.id);
-        updateStoreData.lastNameChange = now;
       }
 
-      if (body.location) {
-        const locationVal = body.location.trim();
-        this.checkCooldown(store.lastLocationChange, "location");
-        updateStoreData.pickupLocation = locationVal;
-        updateStoreData.lastLocationChange = now;
+      if (locationVal !== undefined) {
+        if (locationVal !== (store.pickupLocation ?? "")) {
+          this.checkCooldown(store.lastLocationChange, "location");
+          updateStoreData.pickupLocation = locationVal;
+          updateStoreData.lastLocationChange = now;
+          storeChangedFields.push("pickupLocation");
+        } else if (store.approvalStatus === "REJECTED") {
+          storeChangedFields.push("pickupLocation");
+        }
       }
 
-      if (body.bio) {
-        const bioVal = body.bio.trim();
-        if (bioVal.length < 10) {
-          throw new AppError("Short bio must be at least 10 characters.", 400);
+      if (bioVal !== undefined) {
+        if (bioVal !== (store.description ?? "")) {
+          this.checkCooldown(store.lastBioChange, "bio");
+          updateStoreData.description = bioVal;
+          updateStoreData.lastBioChange = now;
+          storeChangedFields.push("description");
+        } else if (store.approvalStatus === "REJECTED") {
+          storeChangedFields.push("description");
         }
-        this.checkCooldown(store.lastBioChange, "bio");
-        updateStoreData.description = bioVal;
-        updateStoreData.lastBioChange = now;
       }
     }
 
-    if (Object.keys(updateUserData).length > 0) {
-      await prisma.user.update({
-        where: { id: userId },
-        data: updateUserData,
+    const isSellerAccount =
+      user.role !== "ADMIN" && (user.role === "SELLER" || Boolean(user.sellerProfile));
+    const requiresSellerReverification =
+      isSellerAccount &&
+      Boolean(user.sellerProfile) &&
+      (accountChangedFields.length > 0 ||
+        (user.sellerProfile!.verificationStatus === "REJECTED" &&
+          storeChangedFields.length > 0));
+    const requiresStoreReverification =
+      Boolean(store) && storeChangedFields.length > 0;
+
+    // Auto-provision a pending Store if an already-verified seller edits store fields before store setup.
+    const shouldCreateStore =
+      !store &&
+      Boolean(user.sellerProfile) &&
+      user.sellerProfile!.verificationStatus === "VERIFIED" &&
+      (nameVal !== undefined || locationVal !== undefined || bioVal !== undefined);
+
+    if (shouldCreateStore) {
+      const initialName = nameVal || `${user.fullName}'s Store`;
+      const existingName = await prisma.store.findUnique({
+        where: { name: initialName },
+        select: { id: true },
+      });
+      if (existingName) {
+        throw new AppError("This organization name is already taken.", 409);
+      }
+      const slug = await this.generateUniqueSlug(initialName);
+      store = await prisma.store.create({
+        data: {
+          sellerProfileId: user.sellerProfile!.id,
+          name: initialName,
+          slug,
+          description: bioVal || "Campus seller store profile awaiting administrator review.",
+          pickupLocation: locationVal || null,
+          contactNumber: updateUserData.contactNumber ?? user.contactNumber ?? null,
+          approvalStatus: "PENDING",
+          lastProfileChange: now,
+        },
+      });
+      storeChangedFields.push("storeCreated");
+    } else if (
+      Object.keys(updateUserData).length > 0 ||
+      Object.keys(updateStoreData).length > 0 ||
+      requiresSellerReverification ||
+      requiresStoreReverification
+    ) {
+      await prisma.$transaction(async (tx: any) => {
+        if (Object.keys(updateUserData).length > 0) {
+          await tx.user.update({
+            where: { id: userId },
+            data: updateUserData,
+          });
+        }
+
+        if (requiresSellerReverification && user.sellerProfile) {
+          await tx.sellerProfile.update({
+            where: { id: user.sellerProfile.id },
+            data: {
+              verificationStatus: "PENDING",
+              rejectionReason: null,
+            },
+          });
+
+          await logAudit(tx, {
+            actorId: userId,
+            subsystem: "AUTH",
+            action: AUDIT_ACTIONS.SELLER_REVERIFICATION_REQUIRED,
+            targetId: user.sellerProfile.id,
+            details: {
+              targetType: "SELLER_PROFILE",
+              ownerUserId: userId,
+              changedFields: accountChangedFields,
+              previousStatus: user.sellerProfile.verificationStatus,
+              newStatus: "PENDING",
+            },
+          });
+        }
+
+        if (store && (Object.keys(updateStoreData).length > 0 || requiresStoreReverification)) {
+          if (requiresStoreReverification) {
+            updateStoreData.approvalStatus = "PENDING";
+            updateStoreData.rejectionReason = null;
+          }
+          updateStoreData.lastProfileChange = now;
+          await tx.store.update({
+            where: { id: store.id },
+            data: updateStoreData,
+          });
+
+          if (requiresStoreReverification) {
+            await logAudit(tx, {
+              actorId: userId,
+              subsystem: "MARKETPLACE",
+              action: AUDIT_ACTIONS.STORE_REVERIFICATION_REQUIRED,
+              targetId: store.id,
+              details: {
+                targetType: "STORE",
+                ownerUserId: userId,
+                changedFields: storeChangedFields,
+                previousStatus: store.approvalStatus,
+                newStatus: "PENDING",
+              },
+            });
+          }
+        }
       });
     }
 
-    if (store && Object.keys(updateStoreData).length > 0) {
-      updateStoreData.lastProfileChange = now;
-      await prisma.store.update({
-        where: { id: store.id },
-        data: updateStoreData,
-      });
-    }
+    const requiresAdminVerification =
+      requiresSellerReverification || requiresStoreReverification || shouldCreateStore;
+    const singleValue =
+      singleFieldKey === "contact"
+        ? updateUserData.contactNumber ?? rawContact
+        : singleFieldKey === "email"
+          ? updateUserData.email ?? rawEmail
+          : singleFieldKey
+            ? String(body.value).trim()
+            : undefined;
 
     return {
-      message: "Profile updated successfully.",
+      message: requiresAdminVerification
+        ? "Profile updated and submitted for administrator verification."
+        : "Profile updated successfully.",
+      ...(singleFieldKey ? { field: singleFieldKey, value: singleValue } : {}),
+      requiresAdminVerification,
+      sellerVerificationStatus: requiresSellerReverification
+        ? "PENDING"
+        : user.sellerProfile?.verificationStatus ?? null,
+      storeApprovalStatus:
+        requiresStoreReverification || shouldCreateStore
+          ? "PENDING"
+          : store?.approvalStatus ?? null,
     };
   }
 

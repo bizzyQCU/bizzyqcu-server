@@ -61,14 +61,26 @@ export class StoreController {
 
   // Update the authenticated seller's store
   static updateMyStore = asyncHandler(async (req: Request, res: Response) => {
+    const profileModified = [
+      "name",
+      "description",
+      "logoUrl",
+      "bannerUrl",
+      "pickupLocation",
+    ].some((key) => (req.body as Record<string, unknown>)?.[key] !== undefined);
+
     const store = await StoreService.updateMyStore(
       req.user!.id,
       req.body
     );
 
+    const requiresVerification = profileModified && store.approvalStatus === "PENDING";
+
     res.status(200).json({
       success: true,
-      message: "Store profile updated successfully.",
+      message: requiresVerification
+        ? "Store profile updated and submitted for administrator verification."
+        : "Store profile updated successfully.",
       data: store,
     });
   });

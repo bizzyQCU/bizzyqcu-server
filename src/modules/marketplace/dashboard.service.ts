@@ -37,11 +37,11 @@ export class DashboardService {
         }),
         prisma.product.groupBy({
           by: ["approvalStatus"],
-          where: { storeId },
+          where: { storeId, deletedAt: null },
           _count: { _all: true },
         }),
         prisma.product.findMany({
-          where: { storeId, stockQuantity: { lte: LOW_STOCK_THRESHOLD } },
+          where: { storeId, deletedAt: null, stockQuantity: { lte: LOW_STOCK_THRESHOLD } },
           select: { id: true, name: true, stockQuantity: true, isAvailable: true },
           orderBy: { stockQuantity: "asc" },
           take: 10,
@@ -233,6 +233,7 @@ export class DashboardService {
       prisma.product.findMany({
         where: {
           storeId,
+          deletedAt: null,
           stockQuantity: { lte: LOW_STOCK_THRESHOLD },
           isAvailable: true,
         },

@@ -52,7 +52,7 @@ export class InventoryService {
 
   private static async assertOwnsProduct(userId: string, productId: string) {
     const product = await prisma.product.findFirst({
-      where: { id: productId, store: { sellerProfile: { userId } } },
+      where: { id: productId, deletedAt: null, store: { sellerProfile: { userId } } },
       select: { id: true },
     });
     if (!product) throw new AppError("Product not found in your store.", 404);

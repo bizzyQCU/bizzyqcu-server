@@ -1,7 +1,7 @@
 import { Router } from "express";
 import { CartController } from "./cart.controller";
 import { requireAuth } from "../../middlewares/auth.middleware";
-import { canPurchase } from "../../middlewares/rbac.middleware";
+import { canPurchase, notRestricted } from "../../middlewares/rbac.middleware";
 import { validate } from "../../middlewares/validate.middleware";
 import {
   addToCartSchema,
@@ -16,9 +16,10 @@ router.use(requireAuth);
 router.use(canPurchase);
 
 router.get("/", CartController.getCart);
-router.post("/items", validate(addToCartSchema), CartController.addItem);
+router.post("/items", notRestricted, validate(addToCartSchema), CartController.addItem);
 router.patch(
   "/items/:cartItemId",
+  notRestricted,
   validate(updateCartItemSchema),
   CartController.updateQuantity
 );
