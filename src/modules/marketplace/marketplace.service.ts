@@ -1,6 +1,7 @@
 import { prisma, Prisma, VerificationStatus } from "../../config/db";
 import { AppError } from "../../utils/AppError";
 import { withPerishableProduct } from "../../utils/perishable";
+import { ReviewsService } from "../reviews/reviews.service";
 
 type CreateProductData = {
   storeId: string;
@@ -137,7 +138,14 @@ export class MarketplaceService {
       throw new AppError("Product not found or currently unavailable.", 404);
     }
 
-    return withPerishableProduct(product);
+    const statsMap = await ReviewsService.getProductRatingStats([product.id]);
+    const stats = statsMap.get(product.id) ?? { averageRating: 0, reviewCount: 0 };
+
+    return {
+      ...withPerishableProduct(product),
+      averageRating: stats.averageRating,
+      reviewCount: stats.reviewCount,
+    };
   }
 
   // Seller: Retrieve all products belonging to the seller's store (with pagination and status filters)
@@ -234,7 +242,14 @@ export class MarketplaceService {
       throw new AppError("Product not found in your store.", 404);
     }
 
-    return withPerishableProduct(product);
+    const statsMap = await ReviewsService.getProductRatingStats([product.id]);
+    const stats = statsMap.get(product.id) ?? { averageRating: 0, reviewCount: 0 };
+
+    return {
+      ...withPerishableProduct(product),
+      averageRating: stats.averageRating,
+      reviewCount: stats.reviewCount,
+    };
   }
 
   // Seller: Update a product belonging to the authenticated seller

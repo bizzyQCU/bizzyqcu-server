@@ -15,7 +15,7 @@ export const ORDER_TRANSITIONS: Record<OrderStatus, OrderStatus[]> = {
 };
 
 export const ROLE_ALLOWED_STATUSES: Record<UserRole, OrderStatus[]> = {
-  BUYER: ["CANCELLED"],
+  BUYER: ["CANCELLED", "COMPLETED"],
   SELLER: [
     "PREPARING",
     "READY_FOR_PICKUP",

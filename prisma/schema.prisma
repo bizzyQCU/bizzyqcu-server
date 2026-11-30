@@ -151,6 +151,7 @@ model User {
   auditLogs           AuditLog[]
   refundRequests      RefundRequest[]    @relation("BuyerRefunds")
   notifications       Notification[]
+  productReviews      ProductReview[]    @relation("BuyerProductReviews")
 }
 
 model PasskeyCredential {
@@ -219,6 +220,7 @@ model Store {
   products            Product[]
   orders              Order[]
   refundRequests      RefundRequest[]
+  productReviews      ProductReview[]
 }
 
 model Category {
@@ -254,6 +256,7 @@ model Product {
 
   cartItems           CartItem[]
   orderItems          OrderItem[]
+  reviews             ProductReview[]
 
   @@index([deletedAt, approvalStatus])
 }
@@ -323,6 +326,7 @@ model Order {
   statusHistory       OrderStatusHistory[]
   refundRequests      RefundRequest[]
   notifications       Notification[]
+  reviews             ProductReview[]
 
   @@unique([idempotencyKey, storeId])
   @@index([buyerId, idempotencyKey])
@@ -338,7 +342,33 @@ model OrderItem {
   productNameSnapshot String   // Snapshot in case seller renames product later
   unitPriceSnapshot   Decimal  @db.Decimal(10, 2)
   quantity            Int
-  subtotal            Decimal  @db.Decimal(10, 2)
+  subtotal            Decimal        @db.Decimal(10, 2)
+  review              ProductReview?
+}
+
+model ProductReview {
+  id          String    @id @default(uuid())
+  productId   String
+  product     Product   @relation(fields: [productId], references: [id], onDelete: Cascade)
+  storeId     String
+  store       Store     @relation(fields: [storeId], references: [id], onDelete: Cascade)
+  orderId     String
+  order       Order     @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  orderItemId String    @unique
+  orderItem   OrderItem @relation(fields: [orderItemId], references: [id], onDelete: Cascade)
+  buyerId     String
+  buyer       User      @relation("BuyerProductReviews", fields: [buyerId], references: [id], onDelete: Cascade)
+
+  rating      Int
+  comment     String?
+
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+
+  @@index([productId, createdAt])
+  @@index([storeId, createdAt])
+  @@index([buyerId])
+  @@index([orderId])
 }
 
 model PaymentTransaction {

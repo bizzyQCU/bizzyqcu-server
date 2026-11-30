@@ -1,5 +1,6 @@
 import { prisma, Prisma, SellerType } from "../../config/db";
 import { withPerishableProduct } from "../../utils/perishable";
+import { ReviewsService } from "../reviews/reviews.service";
 
 export type ProductSort = "newest" | "price_asc" | "price_desc" | "name_asc";
 
@@ -80,8 +81,17 @@ export class CatalogService {
       prisma.product.count({ where }),
     ]);
 
+    const statsMap = await ReviewsService.getProductRatingStats(items.map((p) => p.id));
+
     return {
-      items: items.map(withPerishableProduct),
+      items: items.map((item) => {
+        const stats = statsMap.get(item.id) ?? { averageRating: 0, reviewCount: 0 };
+        return {
+          ...withPerishableProduct(item),
+          averageRating: stats.averageRating,
+          reviewCount: stats.reviewCount,
+        };
+      }),
       pagination: {
         page: q.page,
         limit: q.limit,
